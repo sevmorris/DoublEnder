@@ -60,6 +60,35 @@ final class PendingUploadTests: XCTestCase {
     }
 }
 
+/// Defaults held in memory, for what `PendingUploads` calls. Each call is safe
+/// by itself, as `UserDefaults` is, and nothing joins a read to the write after
+/// it: that is the store's lock to do. A read waits a moment before returning,
+/// so that without the lock other threads save in between and takes are lost.
+/// Anything not overridden here goes to the suite it was opened with, never to
+/// the app's own domain.
+private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String: Any] = [:]
+
+    override func string(forKey key: String) -> String? {
+        lock.lock()
+        let value = values[key] as? String
+        lock.unlock()
+        usleep(100)
+        return value
+    }
+
+    override func set(_ value: Any?, forKey key: String) {
+        lock.lock(); defer { lock.unlock() }
+        values[key] = value
+    }
+
+    override func removeObject(forKey key: String) {
+        lock.lock(); defer { lock.unlock() }
+        values[key] = nil
+    }
+}
+
 /// Every take still to be uploaded, kept across quits. LATER and SKIP mean more
 /// than one can wait.
 final class PendingUploadsTests: XCTestCase {
@@ -180,8 +209,15 @@ final class PendingUploadsTests: XCTestCase {
 
     /// The upload writes its session from a background thread while the main
     /// thread adds a take: neither change may be lost.
-    func testChangesFromTwoThreadsAreNeverLost() {
-        let store = PendingUploadStore(defaults: defaults)
+    ///
+    /// The store's lock is what is tested, so the values are kept in memory
+    /// (`MemoryDefaults`), not in this test's suite. A suite named by a path
+    /// can stop showing what is set once it reads its file (`UserDefaults.app`
+    /// says more). That failed this test on macos-26 (2026-11-28): every
+    /// change after the 139th saved to a list that no read showed.
+    func testChangesFromTwoThreadsAreNeverLost() throws {
+        let memory = try XCTUnwrap(MemoryDefaults(suiteName: suite))
+        let store = PendingUploadStore(defaults: memory)
         let takes = (0..<200).map { take("Take-\($0).m4a") }
         DispatchQueue.concurrentPerform(iterations: takes.count) { index in
             store.change { $0.add(takes[index]) }
