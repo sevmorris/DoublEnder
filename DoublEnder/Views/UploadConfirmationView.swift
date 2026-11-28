@@ -253,31 +253,6 @@ private enum FloatingNotice {
 }
 
 #if GCS_ENABLED
-/// A short note from the producer, sent from the dashboard. A newer one
-/// replaces it.
-enum ProducerNote {
-    private(set) static var panel: NSPanel?
-
-    static func present(_ text: String, onAcknowledge: @escaping () -> Void) {
-        dismiss()
-        let view = ThemedConfirmationView(
-            iconName: "bubble.left.fill",
-            title: "Message from your producer",
-            message: text
-        ) {
-            dismiss()
-            onAcknowledge()
-        }
-        panel = FloatingNotice.show(view, raised: 160)
-    }
-
-    static func dismiss() {
-        guard let closing = panel else { return }
-        panel = nil
-        FloatingNotice.close(closing)
-    }
-}
-
 /// Asks the guest to send their diagnostic log to the producer.
 enum ProducerLogRequest {
     private(set) static var panel: NSPanel?

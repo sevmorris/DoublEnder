@@ -460,19 +460,14 @@ final class RemoteCommandTests: XCTestCase {
         RemoteCommand.list(inBeatResponse: Data(text.utf8))
     }
 
-    func testReadsAMessage() {
-        XCTAssertEqual(list(#"{"ok":true,"commands":[{"id":"c1","kind":"message","text":" Check your mic "}]}"#),
-                       [RemoteCommand(id: "c1", kind: .message, text: "Check your mic")])
-    }
-
     func testReadsARetry() {
         XCTAssertEqual(list(#"{"commands":[{"id":"c2","kind":"retry"}]}"#),
-                       [RemoteCommand(id: "c2", kind: .retry, text: nil)])
+                       [RemoteCommand(id: "c2", kind: .retry)])
     }
 
     func testReadsALogRequest() {
         XCTAssertEqual(list(#"{"commands":[{"id":"c3","kind":"log"}]}"#),
-                       [RemoteCommand(id: "c3", kind: .log, text: nil)])
+                       [RemoteCommand(id: "c3", kind: .log)])
     }
 
     func testALongLogKeepsItsStartAndEnd() {
@@ -487,21 +482,15 @@ final class RemoteCommandTests: XCTestCase {
     func testPassesOverWhatItCannotUse() {
         XCTAssertTrue(list(#"{"ok":true}"#).isEmpty)
         XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"format-disk"}]}"#).isEmpty)
-        XCTAssertTrue(list(#"{"commands":[{"id":"","kind":"message","text":"x"}]}"#).isEmpty)
-        XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"message","text":"  "}]}"#).isEmpty)
+        XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"message","text":"x"}]}"#).isEmpty)
+        XCTAssertTrue(list(#"{"commands":[{"id":"","kind":"retry"}]}"#).isEmpty)
         XCTAssertTrue(list("<!doctype html>").isEmpty)
-    }
-
-    func testClipsALongMessage() {
-        let long = String(repeating: "a", count: 500)
-        XCTAssertEqual(list(#"{"commands":[{"id":"c1","kind":"message","text":"\#(long)"}]}"#).first?.text?.count,
-                       RemoteCommand.maxText)
     }
 
     /// The response repeats a command until the answer arrives.
     func testEachCommandIsGivenOnce() {
         var ledger = CommandLedger()
-        let command = RemoteCommand(id: "c1", kind: .message, text: "x")
+        let command = RemoteCommand(id: "c1", kind: .retry)
         XCTAssertEqual(ledger.new(among: [command]), [command])
         XCTAssertTrue(ledger.new(among: [command]).isEmpty)
     }
@@ -510,10 +499,10 @@ final class RemoteCommandTests: XCTestCase {
         var ledger = CommandLedger()
         ledger.report(.shown, for: "c1")
         let sent = ledger.pending
-        // Seen while the beat carrying "shown" was out.
-        ledger.report(.seen, for: "c1")
+        // Sent while the beat carrying "shown" was out.
+        ledger.report(.sent, for: "c1")
         ledger.delivered(sent)
-        XCTAssertEqual(ledger.pending, ["c1": .seen])
+        XCTAssertEqual(ledger.pending, ["c1": .sent])
         ledger.delivered(ledger.pending)
         XCTAssertTrue(ledger.pending.isEmpty)
     }

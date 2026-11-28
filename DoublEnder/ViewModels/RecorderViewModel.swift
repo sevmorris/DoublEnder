@@ -302,7 +302,6 @@ class RecorderViewModel: ObservableObject {
             // Go quiet immediately — a producer watching the dashboard should
             // see this instance stop beating rather than keep reporting idle.
             SessionHeartbeat.shared.deactivate()
-            ProducerNote.dismiss()
             ProducerLogRequest.dismiss()
             // Never strand the user in a cloud-only terminal state. The file
             // is already safe on the Desktop and the pending-upload record is
@@ -310,12 +309,6 @@ class RecorderViewModel: ObservableObject {
             if case .uploadFailed = state { state = .ready }
         }
     }
-    #endif
-
-    #if GCS_ENABLED
-    /// True when this session shows on the producer's dashboard, for the line
-    /// on the faceplate that says so.
-    var producerCanSee: Bool { cloudUploadEnabled && SessionHeartbeat.reports }
     #endif
 
     var isCurrentlyRecording: Bool {
@@ -1279,12 +1272,6 @@ class RecorderViewModel: ObservableObject {
     private func perform(_ command: RemoteCommand) {
         guard cloudUploadEnabled else { return }
         switch command.kind {
-        case .message:
-            guard let text = command.text else { return }
-            ProducerNote.present(text) {
-                SessionHeartbeat.shared.report(.seen, for: command.id)
-            }
-            SessionHeartbeat.shared.report(.shown, for: command.id)
         case .retry:
             // Only while the failed upload's card is up, the same as RETRY
             // UPLOAD on it. A guest who chose LATER has left that card, and the
