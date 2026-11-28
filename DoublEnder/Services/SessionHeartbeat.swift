@@ -280,6 +280,8 @@ struct RemoteCommand: Equatable {
 	enum Kind: String, CaseIterable {
 		/// Show the guest a short note.
 		case message
+		/// Retry an upload that failed.
+		case retry
 	}
 
 	/// What the app says became of one.
