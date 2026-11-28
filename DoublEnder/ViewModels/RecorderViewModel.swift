@@ -295,7 +295,10 @@ class RecorderViewModel: ObservableObject {
     @Published var cloudUploadEnabled: Bool = true {
         didSet {
             guard cloudUploadEnabled != oldValue else { return }
-            guard !cloudUploadEnabled else { return }
+            guard !cloudUploadEnabled else {
+                SessionHeartbeat.shared.opened()
+                return
+            }
             // Go quiet immediately — a producer watching the dashboard should
             // see this instance stop beating rather than keep reporting idle.
             SessionHeartbeat.shared.deactivate()
@@ -305,6 +308,12 @@ class RecorderViewModel: ObservableObject {
             if case .uploadFailed = state { state = .ready }
         }
     }
+    #endif
+
+    #if GCS_ENABLED
+    /// True when this session shows on the producer's dashboard, for the line
+    /// on the faceplate that says so.
+    var producerCanSee: Bool { cloudUploadEnabled && SessionHeartbeat.reports }
     #endif
 
     var isCurrentlyRecording: Bool {
@@ -600,12 +609,19 @@ class RecorderViewModel: ObservableObject {
                 SessionHeartbeat.shared.appStateChanged(isRecording: isRecording, isUploading: isUploading)
             }
             .store(in: &cancellables)
+        SessionHeartbeat.shared.hasWaitingUpload = { [weak self] in
+            guard let self else { return false }
+            if case .uploadFailed = self.state { return true }
+            return self.waitingUploads > 0
+        }
         SessionHeartbeat.shared.diagnostics = { [weak self] in
             self?.sessionDiagnostics() ?? [:]
         }
         SessionHeartbeat.shared.onStopRequested = { [weak self] takeID in
             self?.stopForProducer(takeID: takeID)
         }
+        // The recorder is open: report from now, before any take.
+        SessionHeartbeat.shared.opened()
         // Takes an earlier run left waiting are the launch question's: none of
         // them uploads by itself before it has been answered.
         putOffUntilNextLaunch = Set(uploads.current.paths)
@@ -1534,6 +1550,11 @@ class RecorderViewModel: ObservableObject {
             payload["lastUpload"] = lastUploadResult.rawValue
         }
         payload["waitingUploads"] = waitingUploads
+        // Before the first take there is no name in the beat yet. The one last
+        // typed here helps the producer tell who is waiting.
+        if !isCurrentlyRecording, lastTake == nil, let name = SessionDiagnostics.clipped(lastGuestName) {
+            payload["lastName"] = name
+        }
         #endif
         return payload
     }

@@ -23,6 +23,8 @@ private let logger = Logger(subsystem: "io.github.sevmorris.DoublEnder", categor
 ///   • recording  → beat "recording" every `intervalSeconds`.
 ///   • uploading  → beat "idle" every `intervalSeconds` for as long as the
 ///     upload runs (`HeartbeatSchedule`); the diagnostics say how far along.
+///   • open, nothing recorded yet → beat "idle", so the producer can check the
+///     guest's Mac and input before the take.
 ///   • stopped/any non-recording state (while the app stays open) → beat
 ///     "idle", so a clean stop reads Recording→Idle on the dashboard while a
 ///     mid-recording crash reads Recording→Stale (beats stop). That distinction
@@ -87,6 +89,10 @@ final class SessionHeartbeat {
 		ingestURL != nil && clientId != nil && clientSecret != nil
 	}
 
+	/// True while a take on this Mac still has to be uploaded, which keeps the
+	/// beats going for longer. Set by RecorderViewModel; main thread.
+	var hasWaitingUpload: (() -> Bool)?
+
 	/// Supplies `SessionDiagnostics` for each beat. Set by RecorderViewModel;
 	/// called on the main thread, where every beat is sent from. Nil sends
 	/// the beat without them.
@@ -98,9 +104,31 @@ final class SessionHeartbeat {
 
 	// MARK: - Public API (called from RecorderViewModel, main thread)
 
-	/// A recording just started. Activates the heartbeat (first call only),
-	/// records the guest name, and beats "recording" immediately so the session
-	/// appears on the dashboard without waiting a full interval.
+	/// True in a build that has somewhere to report to.
+	static var reports: Bool { isConfigured }
+
+	/// The recorder is open with cloud features on, or they were switched back
+	/// on: start reporting, before any take.
+	func opened() {
+		guard Self.isConfigured else { return }
+		schedule.opened(now: Date())
+		if timer == nil { startTimer() }
+		// A moment for the input to come up, so the first report names it.
+		DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+			guard let self, self.schedule.isActive else { return }
+			self.sendBeat()
+		}
+	}
+
+	/// The guest came back to the app: a session that had gone quiet reports again.
+	func nudge() {
+		guard Self.isConfigured, schedule.nudge(now: Date()), timer == nil else { return }
+		startTimer()
+		sendBeat()
+	}
+
+	/// A recording just started. Records the guest name and beats "recording"
+	/// at once, without waiting a full interval.
 	func recordingStarted(guestName: String?) {
 		guard Self.isConfigured else { return }
 		self.guestName = (guestName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -114,9 +142,8 @@ final class SessionHeartbeat {
 
 	/// The app's state changed. Fired from a `$state` sink so every exit from
 	/// `.recording` is caught (stop, upload, error, disconnect, first-buffer
-	/// failure), and so is the start and end of every upload. No-op until the
-	/// first `recordingStarted`, so the app doesn't beat while idle at launch
-	/// before any guest is known.
+	/// failure), and so is the start and end of every upload. No-op before
+	/// `opened`, and after cloud features are switched off.
 	func appStateChanged(isRecording: Bool, isUploading: Bool) {
 		guard schedule.appChanged(isRecording: isRecording, isUploading: isUploading, now: Date()) else { return }
 		// Re-arm if the timer has stopped itself: an upload retried after the
@@ -125,12 +152,13 @@ final class SessionHeartbeat {
 		sendBeat() // reflect the transition immediately, don't wait for the timer
 	}
 
-	/// Stop beating and return to the pre-`recordingStarted` inert state. Used
+	/// Stop beating and return to the inert state. Used
 	/// when the user turns cloud features off mid-session: the dashboard should
 	/// see this instance go silent (row ages to Stale, then TTL-clears) rather
 	/// than keep receiving "idle" from an app that is no longer participating.
-	/// A later `recordingStarted` re-arms cleanly.
+	/// A later `opened` or `recordingStarted` re-arms cleanly.
 	func deactivate() {
+		guestName = ""
 		schedule.deactivate()
 		stopTimer()
 	}
@@ -151,7 +179,7 @@ final class SessionHeartbeat {
 	/// which case go fully silent (no final "offline" beat; the Worker's TTL
 	/// clears the session). A later recording re-arms via recordingStarted.
 	private func timerFired() {
-		if schedule.isOver(now: Date()) {
+		if schedule.isOver(now: Date(), isWaiting: hasWaitingUpload?() ?? false) {
 			stopTimer()
 			return
 		}
@@ -218,53 +246,65 @@ final class SessionHeartbeat {
 /// than in `SessionHeartbeat`, which is compiled into Cloud builds only, so
 /// that every CI run tests it.
 ///
-/// After a take, and again after each upload, the app beats "idle" for
-/// `idleWindow` and then goes silent. While a take records or a file uploads it
-/// does not run out: up to 2.10.6 the window started as the take stopped, so a
-/// long upload left the dashboard five minutes in, mid-transfer.
+/// It starts when the recorder opens with cloud features on, so the producer
+/// can check the guest's setup before a take. Once nothing is recording or
+/// uploading, the app beats "idle" for `idleWindow`, or `waitingWindow` while a
+/// take still has to be uploaded, and then goes silent until something happens.
 struct HeartbeatSchedule: Equatable {
-	/// How long the app goes on beating once there is nothing left under way. A
-	/// left-open idle app must not beat forever: each beat is a write the
-	/// Worker pays for. 5 min covers the window in which a producer
-	/// distinguishes a clean stop (Recording→Idle) from a crash
-	/// (Recording→Stale); past it, "open but idle" and "closed" are
-	/// indistinguishable anyway, so the Worker's TTL cleanup takes over (last
-	/// beat → Stale +90 s → cleared +180 s).
-	static let idleWindow: TimeInterval = 300
+	/// How long an open app with nothing under way goes on beating. A forgotten
+	/// one must not beat forever: each beat is a write the Worker pays for.
+	static let idleWindow: TimeInterval = 60 * 60
+	/// Longer while a take is still on the guest's Mac, so the producer can
+	/// still reach it.
+	static let waitingWindow: TimeInterval = 2 * 60 * 60
 
-	/// From the first take until cloud features are switched off.
+	/// From the recorder opening until cloud features are switched off.
 	private(set) var isActive = false
 	private(set) var isRecording = false
 	private(set) var isUploading = false
-	/// When the current idle window ends; nil while recording or uploading.
-	private var idleDeadline: Date?
+	/// When the app last had something happen; nil while recording or uploading.
+	private var idleSince: Date?
 
 	/// What a beat says. An upload is "idle": the Worker takes these two alone,
 	/// and the diagnostics say that it is uploading.
 	var state: String { isRecording ? "recording" : "idle" }
 
+	mutating func opened(now: Date) {
+		guard !isActive else { return }
+		isActive = true
+		idleSince = isRecording || isUploading ? nil : now
+	}
+
 	mutating func recordingStarted() {
 		isActive = true
 		isRecording = true
 		isUploading = false
-		idleDeadline = nil
+		idleSince = nil
 	}
 
-	/// True when this change is one to report at once. Never before the first
-	/// take, or after cloud features were switched off.
+	/// True when this change is one to report at once. Never before `opened`,
+	/// or after cloud features were switched off.
 	mutating func appChanged(isRecording: Bool, isUploading: Bool, now: Date) -> Bool {
 		guard isRecording != self.isRecording || isUploading != self.isUploading else { return false }
 		self.isRecording = isRecording
 		self.isUploading = isUploading
 		guard isActive else { return false }
-		idleDeadline = isRecording || isUploading ? nil : now.addingTimeInterval(Self.idleWindow)
+		idleSince = isRecording || isUploading ? nil : now
 		return true
 	}
 
-	/// True once the idle window has run out, and the beats stop.
-	func isOver(now: Date) -> Bool {
-		guard !isRecording, !isUploading, let idleDeadline else { return false }
-		return now >= idleDeadline
+	/// The guest is back at the app: the idle window starts again. False when
+	/// there is nothing to restart.
+	mutating func nudge(now: Date) -> Bool {
+		guard isActive, !isRecording, !isUploading else { return false }
+		idleSince = now
+		return true
+	}
+
+	/// True once the window has run out, and the beats stop.
+	func isOver(now: Date, isWaiting: Bool) -> Bool {
+		guard !isRecording, !isUploading, let idleSince else { return false }
+		return now.timeIntervalSince(idleSince) >= (isWaiting ? Self.waitingWindow : Self.idleWindow)
 	}
 
 	mutating func deactivate() {
