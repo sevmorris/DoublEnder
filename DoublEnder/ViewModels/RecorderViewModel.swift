@@ -147,6 +147,9 @@ class RecorderViewModel: ObservableObject {
     /// diagnostics category and HTTP status ("network:-1009", "server 403"),
     /// for the heartbeat. Cleared when an upload starts and when one succeeds.
     private var lastUploadError: String?
+    /// How the latest upload ended, for the heartbeat; nil while one runs and
+    /// from the next take on.
+    private var lastUploadResult: SessionDiagnostics.UploadResult?
     #endif
 
     @Published var selectedInputDeviceID: String = "" {
@@ -435,6 +438,8 @@ class RecorderViewModel: ObservableObject {
     /// The Service Monitor's view of the running take: what its intervals held
     /// (`TakeTally`), when it started and when the current interval did.
     private(set) var takeTally = TakeTally()
+    /// The running take's level over its last half minute, for the heartbeat.
+    private var recentLevels = SessionDiagnostics.RecentLevels()
     private var takeStartedAt: Date?
     private var intervalStartedAt: Date?
     /// Free space, read at most every few seconds for the live status block.
@@ -579,16 +584,20 @@ class RecorderViewModel: ObservableObject {
         uploader.$progress.receive(on: DispatchQueue.main).assign(to: &$uploadProgress)
         // Drive the dashboard heartbeat's reported state off the VM state so
         // every exit from .recording (stop, upload, error, disconnect,
-        // first-buffer failure) flips it to "idle" — no per-transition hook to
-        // keep in sync. Inert until the first recordingStarted().
+        // first-buffer failure) flips it to "idle", and every upload keeps it
+        // beating until it ends — no per-transition hook to keep in sync.
+        // Inert until the first recordingStarted().
         $state
             .receive(on: DispatchQueue.main)
             .sink { newState in
-                if case .recording = newState {
-                    SessionHeartbeat.shared.recordingStateChanged(isRecording: true)
-                } else {
-                    SessionHeartbeat.shared.recordingStateChanged(isRecording: false)
+                var isRecording = false
+                var isUploading = false
+                switch newState {
+                case .recording: isRecording = true
+                case .uploading: isUploading = true
+                default: break
                 }
+                SessionHeartbeat.shared.appStateChanged(isRecording: isRecording, isUploading: isUploading)
             }
             .store(in: &cancellables)
         SessionHeartbeat.shared.diagnostics = { [weak self] in
@@ -1162,6 +1171,10 @@ class RecorderViewModel: ObservableObject {
             let started = Date()
             DiagnosticLogger.shared.beginTake(at: started)
             takeTally = TakeTally()
+            recentLevels = SessionDiagnostics.RecentLevels()
+            #if GCS_ENABLED
+            lastUploadResult = nil
+            #endif
             takeStartedAt = started
             intervalStartedAt = started
             DiagnosticLogger.shared.log("STATE ARMED -> RECORDING // \(takeLabel)", level: .event, pin: .take)
@@ -1335,7 +1348,8 @@ class RecorderViewModel: ObservableObject {
                 droppedFrames: takeDroppedFrames,
                 interruptions: self.audioEngine.interruptionsThisTake,
                 crashBackup: takeCrashBackup,
-                voice: takeVoice
+                voice: takeVoice,
+                levels: SessionDiagnostics.TakeLevels(tally: self.takeTally)
             )
             // The take's summary, pinned, logged now: a confirmation below is
             // modal, and a summary logged after it would carry the time the
@@ -1499,6 +1513,8 @@ class RecorderViewModel: ObservableObject {
             if audioEngine.voiceStatus.isWarning {
                 take["noVoiceSeconds"] = audioEngine.voiceStatus.secondsWithoutVoice
             }
+            take.merge(recentLevels.json) { own, _ in own }
+            take.merge(SessionDiagnostics.TakeLevels(tally: takeTally).json) { own, _ in own }
             payload["take"] = take
         }
         if let lastTake {
@@ -1514,6 +1530,10 @@ class RecorderViewModel: ObservableObject {
         if let lastUploadError {
             payload["lastUploadError"] = lastUploadError
         }
+        if let lastUploadResult {
+            payload["lastUpload"] = lastUploadResult.rawValue
+        }
+        payload["waitingUploads"] = waitingUploads
         #endif
         return payload
     }
@@ -1560,6 +1580,7 @@ class RecorderViewModel: ObservableObject {
         let wall = intervalStartedAt.map { now.timeIntervalSince($0) } ?? 0
         intervalStartedAt = now
         takeTally.add(window, wallSeconds: wall)
+        recentLevels.add(window)
         let disk = currentDiskReading(now: now, freshFree: true)
         DiagnosticLogger.shared.log(window.line(wallSeconds: wall, disk: disk),
                                     level: window.isProblem(wallSeconds: wall) ? .warn : .info)
@@ -2079,6 +2100,7 @@ class RecorderViewModel: ObservableObject {
         let before = state
         recordedFileURL = file
         uploadProgress = 0
+        lastUploadResult = nil
         isAutomaticUpload = automatic
         state = .uploading
         rememberUpload(of: file)
@@ -2231,6 +2253,8 @@ class RecorderViewModel: ObservableObject {
         // still waiting: LATER (`stopped`), or an automatic upload that failed.
         let putOff = { (stopped: Bool) in
             MainRunLoop.deliver {
+                // Before the state changes: the beat it sends reports this.
+                self.lastUploadResult = stopped ? .deferred : .failed
                 self.isAutomaticUpload = false
                 if !stopped, automatic, case .uploadFailed(let earlier) = before {
                     self.recordedFileURL = earlier
@@ -2305,6 +2329,7 @@ class RecorderViewModel: ObservableObject {
                 // long as it went unanswered (`MainRunLoop`).
                 MainRunLoop.deliver {
                     self.lastUploadError = nil
+                    self.lastUploadResult = .done
                     self.recordingTime = 0
                     self.recordedFileURL = nil
                     self.isAutomaticUpload = false
@@ -2385,6 +2410,7 @@ class RecorderViewModel: ObservableObject {
                         // card says what happened, and RETRY UPLOAD is there.
                         self.quitWhenUploaded = false
                         self.isAutomaticUpload = false
+                        self.lastUploadResult = .failed
                         self.refreshWaitingUploads()
                         self.state = .uploadFailed(fileURL)
                         ModalGate.afterDialogs {
