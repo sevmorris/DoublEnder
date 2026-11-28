@@ -209,6 +209,55 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertNil(SessionDiagnostics.stopRequest(inBeatResponse: nil))
     }
 
+    // MARK: Levels
+
+    private func window(_ samples: [Float], seconds: Double = 5) -> TelemetryWindow {
+        var window = TelemetryWindow()
+        window.add(frames: samples.count, seconds: seconds, mono: samples,
+                   peak: samples.map(abs).max() ?? 0)
+        return window
+    }
+
+    func testDecibelsNeverLeavesJSON() {
+        XCTAssertEqual(SessionDiagnostics.decibels(1), 0)
+        XCTAssertEqual(SessionDiagnostics.decibels(0.5), -6.0)
+        XCTAssertEqual(SessionDiagnostics.decibels(0), -120)
+        XCTAssertEqual(SessionDiagnostics.decibels(.nan), -120)
+        XCTAssertEqual(SessionDiagnostics.decibels(.infinity), -120)
+    }
+
+    func testRecentLevelsCoverTheLastHalfMinute() {
+        var recent = SessionDiagnostics.RecentLevels()
+        XCTAssertTrue(recent.json.isEmpty)
+        recent.add(window([1, -1]))
+        XCTAssertEqual(recent.json["recentPeakDb"] as? Double, 0)
+        // Six later intervals push the loud one out.
+        for _ in 0..<SessionDiagnostics.RecentLevels.limit { recent.add(window([0.5, -0.5])) }
+        XCTAssertEqual(recent.json["recentPeakDb"] as? Double, -6.0)
+        XCTAssertEqual(recent.json["recentRmsDb"] as? Double, -6.0)
+    }
+
+    func testRecentLevelsSayNothingWhenNoAudioArrives() {
+        var recent = SessionDiagnostics.RecentLevels()
+        for _ in 0..<SessionDiagnostics.RecentLevels.limit { recent.add(TelemetryWindow()) }
+        XCTAssertTrue(recent.json.isEmpty)
+    }
+
+    func testTakeLevelsCountWhatWentWrong() {
+        var tally = TakeTally()
+        XCTAssertNil(SessionDiagnostics.TakeLevels(tally: tally).json["peakDb"])
+        tally.add(window([0, 0]), wallSeconds: 5)
+        XCTAssertEqual(SessionDiagnostics.TakeLevels(tally: tally).json["peakDb"] as? Double, -120)
+        tally.add(window([1, -1]), wallSeconds: 5)
+        tally.add(TelemetryWindow(), wallSeconds: 5)
+        let json = SessionDiagnostics.TakeLevels(tally: tally).json
+        XCTAssertEqual(json["peakDb"] as? Double, 0)
+        XCTAssertEqual(json["silentIntervals"] as? Int, 1)
+        XCTAssertEqual(json["clippedIntervals"] as? Int, 1)
+        XCTAssertEqual(json["shortIntervals"] as? Int, 1)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(json))
+    }
+
     func testCrashBackupState() {
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: false), "ok")
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: true, failed: false), "unavailable")
@@ -332,5 +381,63 @@ final class SessionDiagnosticsTests: XCTestCase {
             }
         }
         return data
+    }
+}
+
+/// When the Cloud heartbeat beats, and as what.
+final class HeartbeatScheduleTests: XCTestCase {
+
+    private let start = Date(timeIntervalSinceReferenceDate: 0)
+    private func after(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+
+    func testSilentUntilTheFirstTake() {
+        var schedule = HeartbeatSchedule()
+        XCTAssertFalse(schedule.appChanged(isRecording: false, isUploading: true, now: start))
+        XCTAssertFalse(schedule.isActive)
+    }
+
+    /// The window used to run from the end of the take, so a long upload left
+    /// the dashboard five minutes in.
+    func testAnUploadOutlastsTheIdleWindow() {
+        var schedule = HeartbeatSchedule()
+        schedule.recordingStarted()
+        XCTAssertEqual(schedule.state, "recording")
+        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: true, now: start))
+        XCTAssertEqual(schedule.state, "idle")
+        XCTAssertFalse(schedule.isOver(now: after(3600)))
+        // The upload ends: a whole window from then, to show how it went.
+        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: false, now: after(3600)))
+        XCTAssertFalse(schedule.isOver(now: after(3600 + HeartbeatSchedule.idleWindow - 1)))
+        XCTAssertTrue(schedule.isOver(now: after(3600 + HeartbeatSchedule.idleWindow)))
+    }
+
+    func testATakeWithNoUploadGoesQuietAfterTheWindow() {
+        var schedule = HeartbeatSchedule()
+        schedule.recordingStarted()
+        XCTAssertFalse(schedule.isOver(now: after(3600)))
+        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: false, now: start))
+        XCTAssertTrue(schedule.isOver(now: after(HeartbeatSchedule.idleWindow)))
+    }
+
+    func testARetryAfterTheWindowIsReported() {
+        var schedule = HeartbeatSchedule()
+        schedule.recordingStarted()
+        _ = schedule.appChanged(isRecording: false, isUploading: false, now: start)
+        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: true, now: after(900)))
+        XCTAssertFalse(schedule.isOver(now: after(2000)))
+    }
+
+    func testNoChangeIsNothingToReport() {
+        var schedule = HeartbeatSchedule()
+        schedule.recordingStarted()
+        XCTAssertFalse(schedule.appChanged(isRecording: true, isUploading: false, now: start))
+    }
+
+    func testSwitchingCloudOffSilencesIt() {
+        var schedule = HeartbeatSchedule()
+        schedule.recordingStarted()
+        schedule.deactivate()
+        XCTAssertFalse(schedule.appChanged(isRecording: false, isUploading: true, now: start))
+        XCTAssertEqual(schedule.state, "idle")
     }
 }

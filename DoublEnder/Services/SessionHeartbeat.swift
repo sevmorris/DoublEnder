@@ -21,6 +21,8 @@ private let logger = Logger(subsystem: "io.github.sevmorris.DoublEnder", categor
 ///
 /// Reporting model:
 ///   • recording  → beat "recording" every `intervalSeconds`.
+///   • uploading  → beat "idle" every `intervalSeconds` for as long as the
+///     upload runs (`HeartbeatSchedule`); the diagnostics say how far along.
 ///   • stopped/any non-recording state (while the app stays open) → beat
 ///     "idle", so a clean stop reads Recording→Idle on the dashboard while a
 ///     mid-recording crash reads Recording→Stale (beats stop). That distinction
@@ -51,24 +53,13 @@ final class SessionHeartbeat {
 	/// Beat every 30 s. The Worker's stale window is 90 s, so this holds a live
 	/// session across two missed beats before it could read as Stale.
 	private static let intervalSeconds: TimeInterval = 30
-	/// After a recording stops, keep beating "idle" for this long, then go fully
-	/// silent. A left-open idle app must not beat forever: the Workers KV free
-	/// tier is ~1,000 puts/day and unbounded 30 s idle beats blow it ~3× from one
-	/// instance. 5 min covers the window in which a producer distinguishes a
-	/// clean stop (Recording→Idle) from a crash (Recording→Stale); past it,
-	/// "open but idle" and "closed" are indistinguishable anyway, so the Worker's
-	/// TTL cleanup takes over (last beat → Stale +90 s → cleared +180 s).
-	private static let idleWindowSeconds: TimeInterval = 300
 
 	// Mutated only on the main thread (all entry points are main-thread VM calls).
 	private var guestName = ""
-	private var reportedState = "idle"
+	/// What to report and until when. `timer == nil` is the "silent" sentinel
+	/// the re-arm path checks.
+	private var schedule = HeartbeatSchedule()
 	private var timer: Timer?
-	private var active = false
-	/// When the current idle window ends — set on stop, cleared on record. Once
-	/// a timer tick finds us idle past this, the timer stops itself. `timer ==
-	/// nil` is the "silent" sentinel the re-arm path checks.
-	private var idleDeadline: Date?
 
 	// MARK: - Config (Info.plist, Cloud-injected; empty → inert)
 
@@ -113,9 +104,7 @@ final class SessionHeartbeat {
 	func recordingStarted(guestName: String?) {
 		guard Self.isConfigured else { return }
 		self.guestName = (guestName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-		reportedState = "recording"
-		idleDeadline = nil
-		active = true
+		schedule.recordingStarted()
 		// Arm on first use, or RE-ARM if a prior idle window went silent.
 		if timer == nil {
 			startTimer()
@@ -123,25 +112,16 @@ final class SessionHeartbeat {
 		sendBeat()
 	}
 
-	/// The app's recording state changed. Fired from a `$state` sink so every
-	/// exit from `.recording` is caught (stop, upload, error, disconnect,
-	/// first-buffer failure). No-op until the first `recordingStarted`, so the
-	/// app doesn't beat while idle at launch before any guest is known.
-	func recordingStateChanged(isRecording: Bool) {
-		guard active else { return }
-		let next = isRecording ? "recording" : "idle"
-		guard next != reportedState else { return }
-		reportedState = next
-		if next == "recording" {
-			idleDeadline = nil
-			// Re-arm if a prior idle window silenced the timer. (In practice the
-			// synchronous recordingStarted() above already re-armed; this covers
-			// any path that reaches "recording" through the state sink alone.)
-			if timer == nil { startTimer() }
-		} else {
-			// Start the bounded idle window; the timer self-stops at the deadline.
-			idleDeadline = Date().addingTimeInterval(Self.idleWindowSeconds)
-		}
+	/// The app's state changed. Fired from a `$state` sink so every exit from
+	/// `.recording` is caught (stop, upload, error, disconnect, first-buffer
+	/// failure), and so is the start and end of every upload. No-op until the
+	/// first `recordingStarted`, so the app doesn't beat while idle at launch
+	/// before any guest is known.
+	func appStateChanged(isRecording: Bool, isUploading: Bool) {
+		guard schedule.appChanged(isRecording: isRecording, isUploading: isUploading, now: Date()) else { return }
+		// Re-arm if the timer has stopped itself: an upload retried after the
+		// idle window ran out has to be seen.
+		if timer == nil { startTimer() }
 		sendBeat() // reflect the transition immediately, don't wait for the timer
 	}
 
@@ -151,9 +131,7 @@ final class SessionHeartbeat {
 	/// than keep receiving "idle" from an app that is no longer participating.
 	/// A later `recordingStarted` re-arms cleanly.
 	func deactivate() {
-		active = false
-		reportedState = "idle"
-		idleDeadline = nil
+		schedule.deactivate()
 		stopTimer()
 	}
 
@@ -173,7 +151,7 @@ final class SessionHeartbeat {
 	/// which case go fully silent (no final "offline" beat; the Worker's TTL
 	/// clears the session). A later recording re-arms via recordingStarted.
 	private func timerFired() {
-		if reportedState == "idle", let deadline = idleDeadline, Date() >= deadline {
+		if schedule.isOver(now: Date()) {
 			stopTimer()
 			return
 		}
@@ -201,7 +179,7 @@ final class SessionHeartbeat {
 		var beat: [String: Any] = [
 			"sessionId": sessionId,
 			"guestName": guestName,
-			"state": reportedState,
+			"state": schedule.state,
 		]
 		if let version = Self.appVersion {
 			beat["version"] = version
@@ -234,6 +212,66 @@ final class SessionHeartbeat {
 }
 #endif
 
+// MARK: - Schedule
+
+/// Which state the heartbeat reports, and when it may go quiet. Here rather
+/// than in `SessionHeartbeat`, which is compiled into Cloud builds only, so
+/// that every CI run tests it.
+///
+/// After a take, and again after each upload, the app beats "idle" for
+/// `idleWindow` and then goes silent. While a take records or a file uploads it
+/// does not run out: up to 2.10.6 the window started as the take stopped, so a
+/// long upload left the dashboard five minutes in, mid-transfer.
+struct HeartbeatSchedule: Equatable {
+	/// How long the app goes on beating once there is nothing left under way. A
+	/// left-open idle app must not beat forever: each beat is a write the
+	/// Worker pays for. 5 min covers the window in which a producer
+	/// distinguishes a clean stop (Recording→Idle) from a crash
+	/// (Recording→Stale); past it, "open but idle" and "closed" are
+	/// indistinguishable anyway, so the Worker's TTL cleanup takes over (last
+	/// beat → Stale +90 s → cleared +180 s).
+	static let idleWindow: TimeInterval = 300
+
+	/// From the first take until cloud features are switched off.
+	private(set) var isActive = false
+	private(set) var isRecording = false
+	private(set) var isUploading = false
+	/// When the current idle window ends; nil while recording or uploading.
+	private var idleDeadline: Date?
+
+	/// What a beat says. An upload is "idle": the Worker takes these two alone,
+	/// and the diagnostics say that it is uploading.
+	var state: String { isRecording ? "recording" : "idle" }
+
+	mutating func recordingStarted() {
+		isActive = true
+		isRecording = true
+		isUploading = false
+		idleDeadline = nil
+	}
+
+	/// True when this change is one to report at once. Never before the first
+	/// take, or after cloud features were switched off.
+	mutating func appChanged(isRecording: Bool, isUploading: Bool, now: Date) -> Bool {
+		guard isRecording != self.isRecording || isUploading != self.isUploading else { return false }
+		self.isRecording = isRecording
+		self.isUploading = isUploading
+		guard isActive else { return false }
+		idleDeadline = isRecording || isUploading ? nil : now.addingTimeInterval(Self.idleWindow)
+		return true
+	}
+
+	/// True once the idle window has run out, and the beats stop.
+	func isOver(now: Date) -> Bool {
+		guard !isRecording, !isUploading, let idleDeadline else { return false }
+		return now >= idleDeadline
+	}
+
+	mutating func deactivate() {
+		self = HeartbeatSchedule()
+	}
+}
+
 // MARK: - Diagnostics
 
 /// What the Cloud heartbeat tells the dashboard about the guest's Mac, input
@@ -249,8 +287,10 @@ final class SessionHeartbeat {
 /// built-in, USB, Thunderbolt, PCI, FireWire, HDMI, DisplayPort. A Bluetooth
 /// headset, an iPhone, or an aggregate or virtual device is often named after
 /// its owner ("Jane's AirPods"), so for those the dashboard gets the
-/// transport and manufacturer alone. Whether a voice is being heard is the one
-/// fact from the audio itself: `VoiceDetector`'s decision goes, the audio doesn't.
+/// transport and manufacturer alone. Two kinds of fact come from the audio
+/// itself: whether a voice is being heard (`VoiceDetector`'s decision) and how
+/// loud the input is (a few numbers per take, `RecentLevels` and `TakeLevels`).
+/// Those go; the audio doesn't.
 enum SessionDiagnostics {
 
 	// MARK: This Mac
@@ -498,6 +538,80 @@ enum SessionDiagnostics {
 		}
 	}
 
+	// MARK: Levels
+
+	/// A linear level in dBFS to one decimal, no lower than -120: JSON has no
+	/// way to write the -∞ of digital silence.
+	static func decibels(_ linear: Float) -> Double {
+		guard linear.isFinite, linear > 0 else { return -120 }
+		return (max(-120, 20 * log10(Double(linear))) * 10).rounded() / 10
+	}
+
+	/// The level over the last `limit` intervals of the take in progress, about
+	/// one beat's worth, so a producer sees how it sounds now, not its worst
+	/// moment so far.
+	struct RecentLevels: Equatable {
+		/// Intervals are 5 s long, so 30 s.
+		static let limit = 6
+		private var windows: [TelemetryWindow] = []
+
+		mutating func add(_ window: TelemetryWindow) {
+			windows.append(window)
+			if windows.count > Self.limit { windows.removeFirst(windows.count - Self.limit) }
+		}
+
+		/// Empty until an interval with readable audio has passed.
+		var json: [String: Any] {
+			let measured = windows.filter { $0.rms != nil }
+			let seconds = measured.reduce(0) { $0 + $1.audioSeconds }
+			guard seconds > 0 else { return [:] }
+			let squares = measured.reduce(0) { sum, window in
+				sum + Double(window.rms ?? 0) * Double(window.rms ?? 0) * window.audioSeconds
+			}
+			return [
+				"recentPeakDb": SessionDiagnostics.decibels(measured.map(\.peak).max() ?? 0),
+				"recentRmsDb": SessionDiagnostics.decibels(Float((squares / seconds).squareRoot())),
+			]
+		}
+	}
+
+	/// A whole take's levels so far, from the Service Monitor's tally: its
+	/// highest peak, and how many 5 s intervals clipped, were digital silence,
+	/// or got less audio than the clock says they should have.
+	struct TakeLevels: Equatable {
+		/// nil before the first interval, or if none had readable audio.
+		let peakDb: Double?
+		let clippedIntervals: Int
+		let silentIntervals: Int
+		let shortIntervals: Int
+
+		init(tally: TakeTally) {
+			peakDb = tally.peak > 0 || tally.silentIntervals > 0 ? SessionDiagnostics.decibels(tally.peak) : nil
+			clippedIntervals = tally.clippedIntervals
+			silentIntervals = tally.silentIntervals
+			shortIntervals = tally.shortIntervals
+		}
+
+		var json: [String: Any] {
+			var json: [String: Any] = [
+				"clippedIntervals": clippedIntervals,
+				"silentIntervals": silentIntervals,
+				"shortIntervals": shortIntervals,
+			]
+			if let peakDb { json["peakDb"] = peakDb }
+			return json
+		}
+	}
+
+	/// How the latest upload ended.
+	enum UploadResult: String {
+		case done
+		/// Out of retries; the take waits on the guest's Mac.
+		case failed
+		/// The guest chose LATER.
+		case deferred
+	}
+
 	// MARK: The last take
 
 	/// How a take ended.
@@ -526,6 +640,8 @@ enum SessionDiagnostics {
 		let crashBackup: String
 		/// Whether a voice was heard, and how the take ended on that score.
 		let voice: VoiceDetector.Status
+		/// The take's levels, nil when nothing measured them.
+		var levels: TakeLevels? = nil
 
 		var json: [String: Any] {
 			var json: [String: Any] = [
@@ -536,6 +652,7 @@ enum SessionDiagnostics {
 			// Only past the warning's threshold, so the dashboard flags what the
 			// guest was warned about and nothing else.
 			if voice.isWarning { json["noVoiceSeconds"] = voice.secondsWithoutVoice }
+			if let levels { json.merge(levels.json) { own, _ in own } }
 			return json
 		}
 	}
