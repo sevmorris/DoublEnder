@@ -452,3 +452,51 @@ final class HeartbeatScheduleTests: XCTestCase {
         XCTAssertTrue(schedule.isActive)
     }
 }
+
+/// What the producer can send back on a beat.
+final class RemoteCommandTests: XCTestCase {
+
+    private func list(_ text: String) -> [RemoteCommand] {
+        RemoteCommand.list(inBeatResponse: Data(text.utf8))
+    }
+
+    func testReadsAMessage() {
+        XCTAssertEqual(list(#"{"ok":true,"commands":[{"id":"c1","kind":"message","text":" Check your mic "}]}"#),
+                       [RemoteCommand(id: "c1", kind: .message, text: "Check your mic")])
+    }
+
+    func testPassesOverWhatItCannotUse() {
+        XCTAssertTrue(list(#"{"ok":true}"#).isEmpty)
+        XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"format-disk"}]}"#).isEmpty)
+        XCTAssertTrue(list(#"{"commands":[{"id":"","kind":"message","text":"x"}]}"#).isEmpty)
+        XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"message","text":"  "}]}"#).isEmpty)
+        XCTAssertTrue(list("<!doctype html>").isEmpty)
+    }
+
+    func testClipsALongMessage() {
+        let long = String(repeating: "a", count: 500)
+        XCTAssertEqual(list(#"{"commands":[{"id":"c1","kind":"message","text":"\#(long)"}]}"#).first?.text?.count,
+                       RemoteCommand.maxText)
+    }
+
+    /// The response repeats a command until the answer arrives.
+    func testEachCommandIsGivenOnce() {
+        var ledger = CommandLedger()
+        let command = RemoteCommand(id: "c1", kind: .message, text: "x")
+        XCTAssertEqual(ledger.new(among: [command]), [command])
+        XCTAssertTrue(ledger.new(among: [command]).isEmpty)
+    }
+
+    func testAnswersAreSentUntilTheyArrive() {
+        var ledger = CommandLedger()
+        ledger.report(.shown, for: "c1")
+        let sent = ledger.pending
+        // Seen while the beat carrying "shown" was out.
+        ledger.report(.seen, for: "c1")
+        ledger.delivered(sent)
+        XCTAssertEqual(ledger.pending, ["c1": .seen])
+        ledger.delivered(ledger.pending)
+        XCTAssertTrue(ledger.pending.isEmpty)
+    }
+}
+

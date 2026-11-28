@@ -197,40 +197,25 @@ enum RecordingSavedConfirmation {
     }
 }
 
-/// Tells a guest that a take has gone without a voice. A guest recording a call
-/// has the call in front and the app behind it, so this floats above every app,
-/// on every Space and over a full-screen call. It takes nothing from the call:
-/// the app doesn't activate and the keyboard stays where it is, so a guest mid-
-/// sentence in another window loses nothing. It isn't modal, and it has no sound,
-/// since the mic would record one if it works.
-enum NoVoiceAlert {
-    private(set) static var panel: NSPanel?
-
+/// A small panel over whatever the guest is doing, on every Space and over a
+/// full-screen call. It takes nothing from the call: the app doesn't activate
+/// and the keyboard stays where it is. It isn't modal, so it holds up no quit,
+/// update or upload, and it has no sound, since the mic would record one.
+private enum FloatingNotice {
     private final class Panel: NSPanel {
         /// Borderless windows refuse key status, and a click on a button needs it.
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { false }
     }
 
-    static func present(heardEarlier: Bool) {
-        dismiss()
+    /// `raised` lifts it above the middle of the screen, clear of another notice.
+    static func show(_ view: ThemedConfirmationView, raised: CGFloat = 0) -> NSPanel {
         let panel = Panel(
             contentRect: NSRect(x: 0, y: 0, width: 380, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        let view = ThemedConfirmationView(
-            iconName: "mic.slash.fill",
-            title: "DoublEnder",
-            message: message(heardEarlier: heardEarlier),
-            secondary: (label: "OPEN DOUBLENDER", action: {
-                dismiss()
-                showApp()
-            })
-        ) {
-            dismiss()
-        }
         panel.contentViewController = NSHostingController(rootView: view)
         panel.isReleasedWhenClosed = false
         panel.backgroundColor = .clear
@@ -250,13 +235,72 @@ enum NoVoiceAlert {
             let frame = screen.visibleFrame
             panel.setFrameOrigin(NSPoint(
                 x: frame.midX - panel.frame.width / 2,
-                y: frame.midY - panel.frame.height / 2
+                y: min(frame.midY - panel.frame.height / 2 + raised, frame.maxY - panel.frame.height)
             ))
         } else {
             panel.center()
         }
         panel.orderFrontRegardless()
-        self.panel = panel
+        return panel
+    }
+
+    /// The panel outlives the click that closes it.
+    static func close(_ panel: NSPanel) {
+        panel.orderOut(nil)
+        DispatchQueue.main.async { _ = panel }
+    }
+}
+
+#if GCS_ENABLED
+/// A short note from the producer, sent from the dashboard. A newer one
+/// replaces it.
+enum ProducerNote {
+    private(set) static var panel: NSPanel?
+
+    static func present(_ text: String, onAcknowledge: @escaping () -> Void) {
+        dismiss()
+        let view = ThemedConfirmationView(
+            iconName: "bubble.left.fill",
+            title: "Message from your producer",
+            message: text
+        ) {
+            dismiss()
+            onAcknowledge()
+        }
+        panel = FloatingNotice.show(view, raised: 160)
+    }
+
+    static func dismiss() {
+        guard let closing = panel else { return }
+        panel = nil
+        FloatingNotice.close(closing)
+    }
+}
+#endif
+
+/// Tells a guest that a take has gone without a voice. A guest recording a call
+/// has the call in front and the app behind it, so this floats above every app,
+/// on every Space and over a full-screen call. It takes nothing from the call:
+/// the app doesn't activate and the keyboard stays where it is, so a guest mid-
+/// sentence in another window loses nothing. It isn't modal, and it has no sound,
+/// since the mic would record one if it works.
+enum NoVoiceAlert {
+    private(set) static var panel: NSPanel?
+
+    static func present(heardEarlier: Bool) {
+        dismiss()
+        let view = ThemedConfirmationView(
+            iconName: "mic.slash.fill",
+            title: "DoublEnder",
+            message: message(heardEarlier: heardEarlier),
+            secondary: (label: "OPEN DOUBLENDER", action: {
+                dismiss()
+                showApp()
+            })
+        ) {
+            dismiss()
+        }
+        panel = FloatingNotice.show(view)
     }
 
     /// Nothing happens if it isn't up. Called from its own buttons, so the panel
@@ -264,8 +308,7 @@ enum NoVoiceAlert {
     static func dismiss() {
         guard let closing = panel else { return }
         panel = nil
-        closing.orderOut(nil)
-        DispatchQueue.main.async { _ = closing }
+        FloatingNotice.close(closing)
     }
 
     static func message(heardEarlier: Bool) -> String {
