@@ -294,6 +294,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     #endif
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        #if GCS_ENABLED
+        // Does nothing before the recorder has opened, and builds nothing.
+        SessionHeartbeat.shared.nudge()
+        #endif
         // The recorder can become key, so AppKit restores the key window on
         // activation by itself. Reclaim focus only if nothing has it: doing
         // it every time would take key from Help whenever the app is

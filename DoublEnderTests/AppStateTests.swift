@@ -390,54 +390,65 @@ final class HeartbeatScheduleTests: XCTestCase {
     private let start = Date(timeIntervalSinceReferenceDate: 0)
     private func after(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
 
-    func testSilentUntilTheFirstTake() {
+    private func open() -> HeartbeatSchedule {
+        var schedule = HeartbeatSchedule()
+        schedule.opened(now: start)
+        return schedule
+    }
+
+    func testSilentUntilTheRecorderOpens() {
         var schedule = HeartbeatSchedule()
         XCTAssertFalse(schedule.appChanged(isRecording: false, isUploading: true, now: start))
         XCTAssertFalse(schedule.isActive)
+        XCTAssertFalse(schedule.nudge(now: start))
     }
 
-    /// The window used to run from the end of the take, so a long upload left
-    /// the dashboard five minutes in.
-    func testAnUploadOutlastsTheIdleWindow() {
-        var schedule = HeartbeatSchedule()
+    func testAnOpenAppBeatsForAnHourBeforeAnyTake() {
+        let schedule = open()
+        XCTAssertEqual(schedule.state, "idle")
+        XCTAssertFalse(schedule.isOver(now: after(HeartbeatSchedule.idleWindow - 1), isWaiting: false))
+        XCTAssertTrue(schedule.isOver(now: after(HeartbeatSchedule.idleWindow), isWaiting: false))
+    }
+
+    func testATakeWaitingToUploadKeepsItReachableLonger() {
+        let schedule = open()
+        XCTAssertFalse(schedule.isOver(now: after(HeartbeatSchedule.idleWindow), isWaiting: true))
+        XCTAssertTrue(schedule.isOver(now: after(HeartbeatSchedule.waitingWindow), isWaiting: true))
+    }
+
+    func testComingBackToTheAppStartsTheWindowAgain() {
+        var schedule = open()
+        XCTAssertTrue(schedule.nudge(now: after(5000)))
+        XCTAssertFalse(schedule.isOver(now: after(5000 + HeartbeatSchedule.idleWindow - 1), isWaiting: false))
+    }
+
+    /// A window that ran from the end of the take let a long upload leave the
+    /// dashboard mid-transfer.
+    func testRecordingAndUploadingNeverRunOut() {
+        var schedule = open()
         schedule.recordingStarted()
         XCTAssertEqual(schedule.state, "recording")
+        XCTAssertFalse(schedule.isOver(now: after(100_000), isWaiting: false))
         XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: true, now: start))
         XCTAssertEqual(schedule.state, "idle")
-        XCTAssertFalse(schedule.isOver(now: after(3600)))
-        // The upload ends: a whole window from then, to show how it went.
-        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: false, now: after(3600)))
-        XCTAssertFalse(schedule.isOver(now: after(3600 + HeartbeatSchedule.idleWindow - 1)))
-        XCTAssertTrue(schedule.isOver(now: after(3600 + HeartbeatSchedule.idleWindow)))
-    }
-
-    func testATakeWithNoUploadGoesQuietAfterTheWindow() {
-        var schedule = HeartbeatSchedule()
-        schedule.recordingStarted()
-        XCTAssertFalse(schedule.isOver(now: after(3600)))
-        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: false, now: start))
-        XCTAssertTrue(schedule.isOver(now: after(HeartbeatSchedule.idleWindow)))
-    }
-
-    func testARetryAfterTheWindowIsReported() {
-        var schedule = HeartbeatSchedule()
-        schedule.recordingStarted()
-        _ = schedule.appChanged(isRecording: false, isUploading: false, now: start)
-        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: true, now: after(900)))
-        XCTAssertFalse(schedule.isOver(now: after(2000)))
+        XCTAssertFalse(schedule.isOver(now: after(100_000), isWaiting: false))
+        XCTAssertTrue(schedule.appChanged(isRecording: false, isUploading: false, now: after(100_000)))
+        XCTAssertFalse(schedule.isOver(now: after(100_001), isWaiting: false))
     }
 
     func testNoChangeIsNothingToReport() {
-        var schedule = HeartbeatSchedule()
+        var schedule = open()
         schedule.recordingStarted()
         XCTAssertFalse(schedule.appChanged(isRecording: true, isUploading: false, now: start))
     }
 
-    func testSwitchingCloudOffSilencesIt() {
-        var schedule = HeartbeatSchedule()
-        schedule.recordingStarted()
+    func testSwitchingCloudOffSilencesItUntilItIsBackOn() {
+        var schedule = open()
         schedule.deactivate()
         XCTAssertFalse(schedule.appChanged(isRecording: false, isUploading: true, now: start))
-        XCTAssertEqual(schedule.state, "idle")
+        XCTAssertFalse(schedule.nudge(now: start))
+        XCTAssertFalse(schedule.isActive)
+        schedule.opened(now: start)
+        XCTAssertTrue(schedule.isActive)
     }
 }
