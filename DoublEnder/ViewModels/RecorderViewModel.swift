@@ -302,6 +302,7 @@ class RecorderViewModel: ObservableObject {
             // Go quiet immediately — a producer watching the dashboard should
             // see this instance stop beating rather than keep reporting idle.
             SessionHeartbeat.shared.deactivate()
+            ProducerNote.dismiss()
             // Never strand the user in a cloud-only terminal state. The file
             // is already safe on the Desktop and the pending-upload record is
             // deliberately preserved for whenever cloud is switched back on.
@@ -619,6 +620,9 @@ class RecorderViewModel: ObservableObject {
         }
         SessionHeartbeat.shared.onStopRequested = { [weak self] takeID in
             self?.stopForProducer(takeID: takeID)
+        }
+        SessionHeartbeat.shared.onCommand = { [weak self] command in
+            self?.perform(command)
         }
         // The recorder is open: report from now, before any take.
         SessionHeartbeat.shared.opened()
@@ -1270,6 +1274,19 @@ class RecorderViewModel: ObservableObject {
     }
 
     #if GCS_ENABLED
+    /// A command from the dashboard. Never while cloud features are off.
+    private func perform(_ command: RemoteCommand) {
+        guard cloudUploadEnabled else { return }
+        switch command.kind {
+        case .message:
+            guard let text = command.text else { return }
+            ProducerNote.present(text) {
+                SessionHeartbeat.shared.report(.seen, for: command.id)
+            }
+            SessionHeartbeat.shared.report(.shown, for: command.id)
+        }
+    }
+
     /// The producer asked the dashboard to stop this take. The same stop as the
     /// button, so the file is saved and uploaded as usual. Nothing happens if the
     /// take has already ended, or a stop is under way: the request can reach us

@@ -42,9 +42,11 @@ private let logger = Logger(subsystem: "io.github.sevmorris.DoublEnder", categor
 /// dashboard produces one log line and never blocks or delays recording
 /// start/stop or the state machine.
 ///
-/// The one thing a beat brings back is a stop the producer asked for, naming the
-/// take. The app is never listening: the request waits on the Worker for the next
-/// beat, so it arrives within `intervalSeconds`, at no cost in extra KV writes.
+/// What a beat brings back is what the producer asked for: a stop, naming the
+/// take, and commands (`RemoteCommand`). The app is never listening: a request
+/// waits on the Worker for the next beat, so it arrives within
+/// `intervalSeconds`, at no cost in extra KV writes. The app says in each beat
+/// which commands it takes, and what became of those it was given.
 final class SessionHeartbeat {
 	static let shared = SessionHeartbeat()
 
@@ -62,6 +64,7 @@ final class SessionHeartbeat {
 	/// the re-arm path checks.
 	private var schedule = HeartbeatSchedule()
 	private var timer: Timer?
+	private var commands = CommandLedger()
 
 	// MARK: - Config (Info.plist, Cloud-injected; empty → inert)
 
@@ -87,6 +90,16 @@ final class SessionHeartbeat {
 	/// True only when the ingest URL and both service-token halves are present.
 	private static var isConfigured: Bool {
 		ingestURL != nil && clientId != nil && clientSecret != nil
+	}
+
+	/// A command the producer sent, given once. Set by RecorderViewModel; main thread.
+	var onCommand: ((RemoteCommand) -> Void)?
+
+	/// What became of a command, for the next beat, which goes at once.
+	func report(_ status: RemoteCommand.Status, for id: String) {
+		guard schedule.isActive else { return }
+		commands.report(status, for: id)
+		sendBeat()
 	}
 
 	/// True while a take on this Mac still has to be uploaded, which keeps the
@@ -159,6 +172,7 @@ final class SessionHeartbeat {
 	/// A later `opened` or `recordingStarted` re-arms cleanly.
 	func deactivate() {
 		guestName = ""
+		commands = CommandLedger()
 		schedule.deactivate()
 		stopTimer()
 	}
@@ -208,7 +222,12 @@ final class SessionHeartbeat {
 			"sessionId": sessionId,
 			"guestName": guestName,
 			"state": schedule.state,
+			"can": RemoteCommand.Kind.allCases.map(\.rawValue),
 		]
+		let acks = commands.pending
+		if !acks.isEmpty {
+			beat["acks"] = acks.map { ["id": $0.key, "status": $0.value.rawValue] }
+		}
 		if let version = Self.appVersion {
 			beat["version"] = version
 		}
@@ -232,13 +251,86 @@ final class SessionHeartbeat {
 			} else if let http = response as? HTTPURLResponse,
 					  !(200...299).contains(http.statusCode) {
 				logger.error("Heartbeat returned HTTP \(http.statusCode, privacy: .public)")
-			} else if let takeID = SessionDiagnostics.stopRequest(inBeatResponse: data) {
-				DispatchQueue.main.async { self?.onStopRequested?(takeID) }
+			} else {
+				let takeID = SessionDiagnostics.stopRequest(inBeatResponse: data)
+				let sent = RemoteCommand.list(inBeatResponse: data)
+				DispatchQueue.main.async { self?.accept(stop: takeID, commands: sent, delivered: acks) }
 			}
 		}.resume()
 	}
+
+	private func accept(stop takeID: String?, commands received: [RemoteCommand],
+						delivered: [String: RemoteCommand.Status]) {
+		if let takeID { onStopRequested?(takeID) }
+		// Cloud features may have been switched off while the beat was out.
+		guard schedule.isActive else { return }
+		commands.delivered(delivered)
+		for command in commands.new(among: received) {
+			onCommand?(command)
+		}
+	}
 }
 #endif
+
+// MARK: - Commands
+
+/// Something the producer asked of the app from the dashboard, carried back on
+/// a beat's response. Outside the Cloud-only class so every CI run tests it.
+struct RemoteCommand: Equatable {
+	enum Kind: String, CaseIterable {
+		/// Show the guest a short note.
+		case message
+	}
+
+	/// What the app says became of one.
+	enum Status: String {
+		case shown, seen, started, refused, sent, declined
+	}
+
+	/// The longest note shown.
+	static let maxText = 200
+
+	let id: String
+	let kind: Kind
+	let text: String?
+
+	/// The commands in a beat's response. A kind this app doesn't know, or
+	/// anything malformed, is passed over.
+	static func list(inBeatResponse data: Data?) -> [RemoteCommand] {
+		guard let data,
+			  let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+			  let items = body["commands"] as? [[String: Any]] else { return [] }
+		return items.compactMap { item in
+			guard let id = item["id"] as? String, !id.isEmpty, id.count <= 64,
+				  let kind = (item["kind"] as? String).flatMap(Kind.init) else { return nil }
+			let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+			if kind == .message, text?.isEmpty != false { return nil }
+			return RemoteCommand(id: id, kind: kind, text: text.map { String($0.prefix(maxText)) })
+		}
+	}
+}
+
+/// Which commands have been acted on, and which answers the Worker hasn't had.
+/// A response repeats a command until an answer arrives, so each is given once.
+struct CommandLedger: Equatable {
+	private var seen: Set<String> = []
+	private(set) var pending: [String: RemoteCommand.Status] = [:]
+
+	mutating func new(among commands: [RemoteCommand]) -> [RemoteCommand] {
+		commands.filter { seen.insert($0.id).inserted }
+	}
+
+	mutating func report(_ status: RemoteCommand.Status, for id: String) {
+		pending[id] = status
+	}
+
+	/// A beat carrying `answers` reached the Worker. One that has changed since stays.
+	mutating func delivered(_ answers: [String: RemoteCommand.Status]) {
+		for (id, status) in answers where pending[id] == status {
+			pending[id] = nil
+		}
+	}
+}
 
 // MARK: - Schedule
 
