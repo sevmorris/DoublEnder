@@ -4,6 +4,13 @@ import XCTest
 
 final class GuestUninstallTests: XCTestCase {
 
+    /// The one place a new guest is told, before anything is reported.
+    func testTheSetupCardSaysWhatTheProducerSees() {
+        let notice = GuestUninstall.firstLaunchVisibilityNotice(appName: "DoublEnder Cloud")
+        XCTAssertTrue(notice.hasPrefix("While DoublEnder Cloud is open, your producer can see"))
+        XCTAssertTrue(notice.contains("Your audio is only sent when a recording uploads."))
+    }
+
     private var folder: URL!
 
     override func setUpWithError() throws {
