@@ -1284,6 +1284,18 @@ class RecorderViewModel: ObservableObject {
                 SessionHeartbeat.shared.report(.seen, for: command.id)
             }
             SessionHeartbeat.shared.report(.shown, for: command.id)
+        case .retry:
+            // Only while the failed upload's card is up, the same as RETRY
+            // UPLOAD on it. A guest who chose LATER has left that card, and the
+            // producer doesn't overrule that.
+            guard case .uploadFailed = state else {
+                SessionHeartbeat.shared.report(.refused, for: command.id)
+                return
+            }
+            logger.info("Retrying the upload at the producer's request")
+            DiagnosticLogger.shared.log("UPLOAD RETRY // asked for by the producer", level: .event)
+            SessionHeartbeat.shared.report(.started, for: command.id)
+            retryUpload()
         }
     }
 

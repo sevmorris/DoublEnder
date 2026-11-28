@@ -465,6 +465,11 @@ final class RemoteCommandTests: XCTestCase {
                        [RemoteCommand(id: "c1", kind: .message, text: "Check your mic")])
     }
 
+    func testReadsARetry() {
+        XCTAssertEqual(list(#"{"commands":[{"id":"c2","kind":"retry"}]}"#),
+                       [RemoteCommand(id: "c2", kind: .retry, text: nil)])
+    }
+
     func testPassesOverWhatItCannotUse() {
         XCTAssertTrue(list(#"{"ok":true}"#).isEmpty)
         XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"format-disk"}]}"#).isEmpty)
