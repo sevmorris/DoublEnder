@@ -102,6 +102,33 @@ final class SessionHeartbeat {
 		sendBeat()
 	}
 
+	/// Send the diagnostic log the guest agreed to send, and answer the command
+	/// with how that went. Main thread.
+	func sendLog(_ text: String, for id: String) {
+		guard schedule.isActive,
+			  var request = Self.ingestRequest() else { return }
+		let body: [String: Any] = ["sessionId": sessionId,
+								   "log": ["id": id, "text": RemoteCommand.clippedLog(text)]]
+		request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+		URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+			let status = (response as? HTTPURLResponse)?.statusCode
+			let sent = error == nil && status.map { (200...299).contains($0) } == true
+			if !sent { logger.error("Sending the diagnostic log failed: HTTP \(status ?? 0, privacy: .public)") }
+			DispatchQueue.main.async { self?.report(sent ? .sent : .refused, for: id) }
+		}.resume()
+	}
+
+	/// A POST to the ingest endpoint with the service token, or nil without one.
+	private static func ingestRequest() -> URLRequest? {
+		guard let url = ingestURL, let clientId, let clientSecret else { return nil }
+		var request = URLRequest(url: url)
+		request.httpMethod = "POST"
+		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+		request.setValue(clientId, forHTTPHeaderField: "CF-Access-Client-Id")
+		request.setValue(clientSecret, forHTTPHeaderField: "CF-Access-Client-Secret")
+		return request
+	}
+
 	/// True while a take on this Mac still has to be uploaded, which keeps the
 	/// beats going for longer. Set by RecorderViewModel; main thread.
 	var hasWaitingUpload: (() -> Bool)?
@@ -209,15 +236,7 @@ final class SessionHeartbeat {
 	/// diagnostics to the ingest endpoint. Detached — never awaited, never fails
 	/// the take. The response is read only for a stop the producer asked for.
 	private func sendBeat() {
-		guard let url = Self.ingestURL,
-			  let clientId = Self.clientId,
-			  let clientSecret = Self.clientSecret else { return }
-
-		var request = URLRequest(url: url)
-		request.httpMethod = "POST"
-		request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-		request.setValue(clientId, forHTTPHeaderField: "CF-Access-Client-Id")
-		request.setValue(clientSecret, forHTTPHeaderField: "CF-Access-Client-Secret")
+		guard var request = Self.ingestRequest() else { return }
 		var beat: [String: Any] = [
 			"sessionId": sessionId,
 			"guestName": guestName,
@@ -282,6 +301,8 @@ struct RemoteCommand: Equatable {
 		case message
 		/// Retry an upload that failed.
 		case retry
+		/// Ask the guest to send the diagnostic log.
+		case log
 	}
 
 	/// What the app says became of one.
@@ -291,6 +312,17 @@ struct RemoteCommand: Equatable {
 
 	/// The longest note shown.
 	static let maxText = 200
+
+	/// The longest diagnostic log sent, in characters.
+	static let maxLog = 400_000
+
+	/// A log too long to send loses its middle: the header and the pinned
+	/// lines are at the start, and what just happened is at the end.
+	static func clippedLog(_ text: String, limit: Int = maxLog) -> String {
+		guard text.count > limit else { return text }
+		let head = limit / 8
+		return String(text.prefix(head)) + "\n-- … --\n" + String(text.suffix(limit - head - 9))
+	}
 
 	let id: String
 	let kind: Kind

@@ -470,6 +470,20 @@ final class RemoteCommandTests: XCTestCase {
                        [RemoteCommand(id: "c2", kind: .retry, text: nil)])
     }
 
+    func testReadsALogRequest() {
+        XCTAssertEqual(list(#"{"commands":[{"id":"c3","kind":"log"}]}"#),
+                       [RemoteCommand(id: "c3", kind: .log, text: nil)])
+    }
+
+    func testALongLogKeepsItsStartAndEnd() {
+        let text = "HEAD" + String(repeating: "x", count: 2000) + "TAIL"
+        let clipped = RemoteCommand.clippedLog(text, limit: 400)
+        XCTAssertLessThanOrEqual(clipped.count, 400)
+        XCTAssertTrue(clipped.hasPrefix("HEAD"))
+        XCTAssertTrue(clipped.hasSuffix("TAIL"))
+        XCTAssertEqual(RemoteCommand.clippedLog("short"), "short")
+    }
+
     func testPassesOverWhatItCannotUse() {
         XCTAssertTrue(list(#"{"ok":true}"#).isEmpty)
         XCTAssertTrue(list(#"{"commands":[{"id":"c1","kind":"format-disk"}]}"#).isEmpty)
