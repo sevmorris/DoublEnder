@@ -303,6 +303,7 @@ class RecorderViewModel: ObservableObject {
             // see this instance stop beating rather than keep reporting idle.
             SessionHeartbeat.shared.deactivate()
             ProducerNote.dismiss()
+            ProducerLogRequest.dismiss()
             // Never strand the user in a cloud-only terminal state. The file
             // is already safe on the Desktop and the pending-upload record is
             // deliberately preserved for whenever cloud is switched back on.
@@ -1296,6 +1297,23 @@ class RecorderViewModel: ObservableObject {
             DiagnosticLogger.shared.log("UPLOAD RETRY // asked for by the producer", level: .event)
             SessionHeartbeat.shared.report(.started, for: command.id)
             retryUpload()
+        case .log:
+            // The log names files and devices, which the beats never do, so
+            // it goes only when the guest says so.
+            ProducerLogRequest.present(onSend: {
+                DiagnosticLogger.shared.log("DIAGNOSTIC LOG // sending to the producer", level: .event)
+                Task.detached(priority: .userInitiated) {
+                    let system = DiagnosticLogger.systemLogLines()
+                    await MainActor.run {
+                        let text = DiagnosticLogger.shared.exportText(header: ServiceConsole.dumpHeader(),
+                                                                      systemLog: system)
+                        SessionHeartbeat.shared.sendLog(text, for: command.id)
+                    }
+                }
+            }, onDecline: {
+                SessionHeartbeat.shared.report(.declined, for: command.id)
+            })
+            SessionHeartbeat.shared.report(.shown, for: command.id)
         }
     }
 

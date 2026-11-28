@@ -27,6 +27,7 @@ private struct ThemedConfirmationView: View {
     var note: String? = nil
     /// A second button beside OK.
     var secondary: (label: String, action: () -> Void)? = nil
+    var acknowledgeLabel = "OK"
     let onAcknowledge: () -> Void
 
     var body: some View {
@@ -42,7 +43,7 @@ private struct ThemedConfirmationView: View {
                 bodyText(note)
             }
             HStack(spacing: 10) {
-                pillButton("OK") { onAcknowledge() }
+                pillButton(acknowledgeLabel) { onAcknowledge() }
                 if let secondary {
                     pillButton(secondary.label, action: secondary.action)
                 }
@@ -268,6 +269,39 @@ enum ProducerNote {
             onAcknowledge()
         }
         panel = FloatingNotice.show(view, raised: 160)
+    }
+
+    static func dismiss() {
+        guard let closing = panel else { return }
+        panel = nil
+        FloatingNotice.close(closing)
+    }
+}
+
+/// Asks the guest to send their diagnostic log to the producer.
+enum ProducerLogRequest {
+    private(set) static var panel: NSPanel?
+
+    static let message = "Your producer asks for DoublEnder's diagnostic log, to help with a problem. "
+        + "It lists what the app has done, and can include your file names and the names of your devices. "
+        + "It has none of your audio."
+
+    static func present(onSend: @escaping () -> Void, onDecline: @escaping () -> Void) {
+        dismiss()
+        let view = ThemedConfirmationView(
+            iconName: "doc.text.fill",
+            title: "Send diagnostic log?",
+            message: message,
+            secondary: (label: "DON'T SEND", action: {
+                dismiss()
+                onDecline()
+            }),
+            acknowledgeLabel: "SEND"
+        ) {
+            dismiss()
+            onSend()
+        }
+        panel = FloatingNotice.show(view, raised: -160)
     }
 
     static func dismiss() {
