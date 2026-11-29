@@ -407,31 +407,31 @@ struct CloudSetupView: View {
 
     var body: some View {
         // Two groups with a wide gap between them: what this is, then the choice.
-        VStack(spacing: 26) {
-            VStack(spacing: 10) {
+        VStack(spacing: 30) {
+            VStack(spacing: 12) {
                 Image(systemName: "waveform.badge.mic")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.system(size: 32, weight: .semibold))
                     .foregroundStyle(setupIcon)
                     .shadow(color: setupIcon.opacity(0.60), radius: 8)
                     .accessibilityHidden(true)
 
                 Text(appName.uppercased())
-                    .font(.system(size: 12, weight: .bold))
-                    .tracking(1.8)
+                    .font(.system(size: 14, weight: .bold))
+                    .tracking(2)
                     .foregroundColor(setupAmber)
                     .shadow(color: setupIcon.opacity(0.85), radius: 6)
 
                 Text(GuestUninstall.firstLaunchVisibilityNotice())
-                    .font(.system(size: 12))
+                    .font(.system(size: 14))
                     .foregroundColor(setupBodyText)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 2)
             }
 
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Text("Are you a guest or a host?")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(setupBodyText)
 
                 // Guest first and the default: almost everyone who sees this is
@@ -451,15 +451,15 @@ struct CloudSetupView: View {
                 ) { onChoose(.host) }
 
                 Text("You can change this later in Settings.")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(setupMutedText)
                     .multilineTextAlignment(.center)
                     .padding(.top, 2)
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 22)
-        .frame(width: 400)
+        .padding(.horizontal, 28)
+        .padding(.vertical, 26)
+        .frame(width: 460)
         .background(WindowDragArea())
         .background(setupBg)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -498,31 +498,31 @@ private struct SetupChoiceCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundColor(setupAmber)
                     Spacer(minLength: 8)
                     Text(tag)
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                         .tracking(1.4)
                         .foregroundColor(setupIcon.opacity(0.70))
                 }
                 HStack(alignment: .lastTextBaseline) {
                     Text(detail)
-                        .font(.system(size: 12))
+                        .font(.system(size: 14))
                         .foregroundColor(setupBodyText)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
                     if isDefault {
                         Text("↩")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundColor(setupIcon)
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
             .background(RoundedRectangle(cornerRadius: 6).fill(fill))
             .background(RoundedRectangle(cornerRadius: 6).fill(setupFieldBg))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1.5))
@@ -545,7 +545,7 @@ enum CloudSetupPrompt {
     static func present(appName: String, willMoveToApplications: Bool) -> CloudSessionMode {
         var selected: CloudSessionMode = .guest
         let window = UploadConfirmationWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
