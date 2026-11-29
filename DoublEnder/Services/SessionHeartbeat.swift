@@ -144,9 +144,6 @@ final class SessionHeartbeat {
 
 	// MARK: - Public API (called from RecorderViewModel, main thread)
 
-	/// True in a build that has somewhere to report to.
-	static var reports: Bool { isConfigured }
-
 	/// The recorder is open with cloud features on, or they were switched back
 	/// on: start reporting, before any take.
 	func opened() {
@@ -297,8 +294,6 @@ final class SessionHeartbeat {
 /// a beat's response. Outside the Cloud-only class so every CI run tests it.
 struct RemoteCommand: Equatable {
 	enum Kind: String, CaseIterable {
-		/// Show the guest a short note.
-		case message
 		/// Retry an upload that failed.
 		case retry
 		/// Ask the guest to send the diagnostic log.
@@ -307,11 +302,8 @@ struct RemoteCommand: Equatable {
 
 	/// What the app says became of one.
 	enum Status: String {
-		case shown, seen, started, refused, sent, declined
+		case shown, started, refused, sent, declined
 	}
-
-	/// The longest note shown.
-	static let maxText = 200
 
 	/// The longest diagnostic log sent, in characters.
 	static let maxLog = 400_000
@@ -326,7 +318,6 @@ struct RemoteCommand: Equatable {
 
 	let id: String
 	let kind: Kind
-	let text: String?
 
 	/// The commands in a beat's response. A kind this app doesn't know, or
 	/// anything malformed, is passed over.
@@ -337,9 +328,7 @@ struct RemoteCommand: Equatable {
 		return items.compactMap { item in
 			guard let id = item["id"] as? String, !id.isEmpty, id.count <= 64,
 				  let kind = (item["kind"] as? String).flatMap(Kind.init) else { return nil }
-			let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-			if kind == .message, text?.isEmpty != false { return nil }
-			return RemoteCommand(id: id, kind: kind, text: text.map { String($0.prefix(maxText)) })
+			return RemoteCommand(id: id, kind: kind)
 		}
 	}
 }

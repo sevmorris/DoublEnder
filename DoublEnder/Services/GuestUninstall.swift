@@ -106,6 +106,13 @@ enum GuestUninstall {
         return "Keeps \(appName) installed and automatically up to date."
     }
 
+    /// What the setup card says the producer sees, so a new guest knows before
+    /// anything is reported. The recorder itself says nothing of it.
+    static func firstLaunchVisibilityNotice(appName: String) -> String {
+        "While \(appName) is open, your producer can see your Mac, microphone and recording status. "
+            + "Your audio is only sent when a recording uploads."
+    }
+
     static func firstLaunchGuestDescription() -> String {
         "Opens the recorder right away for this session without installing, and offers to remove itself when you quit."
     }
@@ -404,6 +411,12 @@ struct CloudSetupView: View {
                 .tracking(1.8)
                 .foregroundColor(setupAmber)
                 .shadow(color: setupIcon.opacity(0.85), radius: 6)
+
+            Text(GuestUninstall.firstLaunchVisibilityNotice(appName: appName))
+                .font(.system(size: 11, weight: .regular))
+                .foregroundColor(setupBodyText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
 
             Text("How are you using \(appName)?")
                 .font(.system(size: 12, weight: .semibold))

@@ -139,23 +139,6 @@ struct RecorderMainPanel: View {
             .foregroundColor(.yellow.opacity(0.80))
             .frame(height: FaceplateDesign.s(14))
             .padding(.top, FaceplateDesign.s(3))
-        } else {
-            #if GCS_ENABLED
-            // A guest has to know they can be seen, before a take as well.
-            if viewModel.producerCanSee {
-                HStack(spacing: FaceplateDesign.s(4)) {
-                    Image(systemName: "eye.fill")
-                        .font(.system(size: FaceplateDesign.s(9), weight: .semibold))
-                    Text("Your producer can see this session")
-                        .font(.system(size: FaceplateDesign.s(9), weight: .medium))
-                        .tracking(FaceplateDesign.s(0.4))
-                }
-                .foregroundColor(FaceplateDesign.secondaryText.opacity(0.75))
-                .frame(height: FaceplateDesign.s(14))
-                .padding(.top, FaceplateDesign.s(3))
-                .help("Your Mac, microphone and recording status, never your audio. Help says what is sent.")
-            }
-            #endif
         }
     }
 
