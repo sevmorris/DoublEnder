@@ -98,23 +98,29 @@ enum GuestUninstall {
         return nil
     }
 
-    /// Words for the first-launch Host vs. Guest setup card.
-    static func firstLaunchHostDescription(appName: String, willMoveToApplications: Bool) -> String {
-        if willMoveToApplications {
-            return "Moves \(appName) to your Applications folder, ejects the disk image, and keeps itself up to date."
-        }
-        return "Keeps \(appName) installed and automatically up to date."
-    }
-
-    /// What the setup card says the producer sees, so a new guest knows before
-    /// anything is reported. The recorder itself says nothing of it.
-    static func firstLaunchVisibilityNotice(appName: String) -> String {
-        "While \(appName) is open, your producer can see your Mac, microphone and recording status. "
-            + "Your audio is only sent when a recording uploads."
+    /// Words for the first-launch setup card, which asks Guest or Host.
+    static func firstLaunchHostDescription(willMoveToApplications: Bool) -> String {
+        willMoveToApplications
+            ? "Moves to Applications and keeps itself up to date."
+            : "Stays installed and keeps itself up to date."
     }
 
     static func firstLaunchGuestDescription() -> String {
-        "Opens the recorder right away for this session without installing, and offers to remove itself when you quit."
+        "Nothing to install. Offers to remove itself when you quit."
+    }
+
+    /// What the setup card says the producer sees, so a new guest knows before
+    /// anything is reported. The recorder itself says nothing of it. It names
+    /// what the heartbeat sends that a guest might mind (`SessionDiagnostics`);
+    /// Help's "Session status" has the whole list.
+    static func firstLaunchVisibilityNotice() -> String {
+        "While it's open, your producer can see your recording status and mic levels, "
+            + "and which mic and Mac you're using. Your audio leaves your Mac only when a recording uploads."
+    }
+
+    /// One card read as one thing by VoiceOver: its title, tag and body.
+    static func firstLaunchCardLabel(title: String, tag: String, body: String) -> String {
+        "\(title), \(tag.lowercased().replacingOccurrences(of: "&", with: "and")). \(body)"
     }
 
     /// Where the running copy is, which decides the words and what is removed.
@@ -400,52 +406,56 @@ struct CloudSetupView: View {
     let onChoose: (CloudSessionMode) -> Void
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "waveform.badge.mic")
-                .font(.system(size: 28, weight: .semibold))
-                .foregroundStyle(setupIcon)
-                .shadow(color: setupIcon.opacity(0.60), radius: 8)
+        // Two groups with a wide gap between them: what this is, then the choice.
+        VStack(spacing: 26) {
+            VStack(spacing: 10) {
+                Image(systemName: "waveform.badge.mic")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(setupIcon)
+                    .shadow(color: setupIcon.opacity(0.60), radius: 8)
+                    .accessibilityHidden(true)
 
-            Text(appName.uppercased())
-                .font(.system(size: 12, weight: .bold))
-                .tracking(1.8)
-                .foregroundColor(setupAmber)
-                .shadow(color: setupIcon.opacity(0.85), radius: 6)
+                Text(appName.uppercased())
+                    .font(.system(size: 12, weight: .bold))
+                    .tracking(1.8)
+                    .foregroundColor(setupAmber)
+                    .shadow(color: setupIcon.opacity(0.85), radius: 6)
 
-            Text(GuestUninstall.firstLaunchVisibilityNotice(appName: appName))
-                .font(.system(size: 11, weight: .regular))
-                .foregroundColor(setupBodyText)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("How are you using \(appName)?")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundColor(setupBodyText)
+                Text(GuestUninstall.firstLaunchVisibilityNotice())
+                    .font(.system(size: 12))
+                    .foregroundColor(setupBodyText)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 2)
+            }
 
             VStack(spacing: 10) {
-                choiceButton(
-                    title: "RUN AS GUEST — ONE SESSION",
-                    subtitle: GuestUninstall.firstLaunchGuestDescription(),
-                    action: { onChoose(.guest) }
-                )
-                choiceButton(
-                    title: willMoveToApplications
-                        ? "INSTALL AS HOST — KEEP & UPDATE"
-                        : "USE AS HOST — KEEP & UPDATE",
-                    subtitle: GuestUninstall.firstLaunchHostDescription(
-                        appName: appName,
-                        willMoveToApplications: willMoveToApplications
-                    ),
-                    action: { onChoose(.host) }
-                )
-            }
-            .padding(.top, 2)
+                Text("Are you a guest or a host?")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(setupBodyText)
 
-            Text("You can switch between Host and Guest anytime in Settings.")
-                .font(.system(size: 10, weight: .medium))
-                .foregroundColor(setupMutedText)
-                .multilineTextAlignment(.center)
-                .padding(.top, 2)
+                // Guest first and the default: almost everyone who sees this is
+                // a guest, seeing it once.
+                SetupChoiceCard(
+                    title: "Guest",
+                    tag: "ONE SESSION",
+                    detail: GuestUninstall.firstLaunchGuestDescription(),
+                    isDefault: true
+                ) { onChoose(.guest) }
+
+                SetupChoiceCard(
+                    title: "Host",
+                    tag: "KEEP & UPDATE",
+                    detail: GuestUninstall.firstLaunchHostDescription(willMoveToApplications: willMoveToApplications),
+                    isDefault: false
+                ) { onChoose(.host) }
+
+                Text("You can change this later in Settings.")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundColor(setupMutedText)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 2)
+            }
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 22)
@@ -460,28 +470,73 @@ struct CloudSetupView: View {
         .shadow(color: Color(red: 0xC9/255, green: 0x6A/255, blue: 0x00/255).opacity(0.30), radius: 20)
         .preferredColorScheme(.dark)
     }
+}
 
-    private func choiceButton(title: String, subtitle: String, action: @escaping () -> Void) -> some View {
+/// One of the setup card's two choices. The default one is tinted, has a full
+/// border and answers Return.
+private struct SetupChoiceCard: View {
+    let title: String
+    let tag: String
+    let detail: String
+    let isDefault: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    private var fill: Color {
+        if isDefault { return setupIcon.opacity(hovering ? 0.24 : 0.15) }
+        return setupIcon.opacity(hovering ? 0.09 : 0)
+    }
+
+    private var border: Color {
+        if isDefault { return hovering ? setupAmber : setupIcon }
+        return setupIcon.opacity(hovering ? 0.85 : 0.40)
+    }
+
+    var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(1.4)
-                    .foregroundColor(setupIcon)
-                Text(subtitle)
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundColor(setupBodyText)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(setupAmber)
+                    Spacer(minLength: 8)
+                    Text(tag)
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(1.4)
+                        .foregroundColor(setupIcon.opacity(0.70))
+                }
+                HStack(alignment: .lastTextBaseline) {
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundColor(setupBodyText)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if isDefault {
+                        Text("↩")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(setupIcon)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 6).fill(fill))
             .background(RoundedRectangle(cornerRadius: 6).fill(setupFieldBg))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(setupIcon, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(border, lineWidth: 1.5))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+        .keyboardShortcut(isDefault ? .defaultAction : nil)
         .focusEffectDisabled()
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.15)) { hovering = inside }
+        }
+        .accessibilityLabel(GuestUninstall.firstLaunchCardLabel(title: title, tag: tag, body: detail))
+        // SwiftUI has no "default button" trait, so VoiceOver is told in words.
+        .accessibilityHint(isDefault ? "Default button. Press Return to choose it." : "")
     }
 }
 
@@ -525,4 +580,12 @@ enum CloudSetupPrompt {
         NSApp.runModal(for: window)
         return selected
     }
+}
+
+#Preview("First launch, moves to Applications") {
+    CloudSetupView(appName: "DoublEnder Cloud", willMoveToApplications: true) { _ in }
+}
+
+#Preview("First launch, already in place") {
+    CloudSetupView(appName: "DoublEnder Cloud", willMoveToApplications: false) { _ in }
 }
