@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import XCTest
 @testable import DoublEnder
@@ -6,9 +7,49 @@ final class GuestUninstallTests: XCTestCase {
 
     /// The one place a new guest is told, before anything is reported.
     func testTheSetupCardSaysWhatTheProducerSees() {
-        let notice = GuestUninstall.firstLaunchVisibilityNotice(appName: "DoublEnder Cloud")
-        XCTAssertTrue(notice.hasPrefix("While DoublEnder Cloud is open, your producer can see"))
-        XCTAssertTrue(notice.contains("Your audio is only sent when a recording uploads."))
+        let notice = GuestUninstall.firstLaunchVisibilityNotice()
+        XCTAssertTrue(notice.hasPrefix("While it's open, your producer can see"))
+        for sent in ["recording status", "mic levels", "which mic and Mac"] {
+            XCTAssertTrue(notice.contains(sent), sent)
+        }
+        XCTAssertTrue(notice.contains("Your audio leaves your Mac only when a recording uploads."))
+    }
+
+    func testTheHostCardSaysWhetherTheAppMoves() {
+        XCTAssertEqual(GuestUninstall.firstLaunchHostDescription(willMoveToApplications: true),
+                       "Moves to Applications and keeps itself up to date.")
+        XCTAssertEqual(GuestUninstall.firstLaunchHostDescription(willMoveToApplications: false),
+                       "Stays installed and keeps itself up to date.")
+    }
+
+    func testEachCardReadsAsOneThing() {
+        XCTAssertEqual(GuestUninstall.firstLaunchCardLabel(title: "Guest", tag: "ONE SESSION",
+                                                           body: GuestUninstall.firstLaunchGuestDescription()),
+                       "Guest, one session. Nothing to install. Offers to remove itself when you quit.")
+        XCTAssertTrue(GuestUninstall.firstLaunchCardLabel(title: "Host", tag: "KEEP & UPDATE", body: "x")
+            .hasPrefix("Host, keep and update."))
+    }
+
+    /// Return is Guest, in the borderless window the card is shown in.
+    @MainActor
+    func testReturnPicksGuest() throws {
+        var chosen: [CloudSessionMode] = []
+        let view = CloudSetupView(appName: "DoublEnder Cloud", willMoveToApplications: true) { chosen.append($0) }
+        let window = UploadConfirmationWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: view)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+
+        let press = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        XCTAssertTrue(window.performKeyEquivalent(with: press))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(chosen, [.guest])
     }
 
     private var folder: URL!

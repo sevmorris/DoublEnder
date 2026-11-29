@@ -220,7 +220,7 @@ final class LaunchUpdate {
 struct LaunchMove {
     /// The stored or inferred mode, or nil on a first launch.
     var storedMode: @MainActor () -> CloudSessionMode? = { .host }
-    /// The first-launch setup card (`Run as Guest` vs `Install/Use as Host`).
+    /// The first-launch setup card, Guest or Host (`CloudSetupView`).
     var askMode: @MainActor (_ willMoveToApplications: Bool) -> CloudSessionMode = { _ in .host }
     var saveMode: @MainActor (CloudSessionMode) -> Void = { _ in }
     var decide: @MainActor () async -> MoveToApplications.Decision
