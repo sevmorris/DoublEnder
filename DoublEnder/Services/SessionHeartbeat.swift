@@ -54,9 +54,16 @@ final class SessionHeartbeat {
 
 	/// Stable per app launch → one dashboard row per running Cloud instance.
 	private let sessionId = UUID().uuidString
-	/// Beat every 30 s. The Worker's stale window is 90 s, so this holds a live
-	/// session across two missed beats before it could read as Stale.
-	private static let intervalSeconds: TimeInterval = 30
+	/// Beat every 5 s, so what the producer sends arrives within about 5 s.
+	/// Until 2026-12 it was 30 s, and a reminder or a stop could take half a
+	/// minute. Each beat is a write the Worker pays for, which the producer's
+	/// Workers plan absorbs. The Worker's stale window stays 90 s, so a network
+	/// blip doesn't read as Stale.
+	private static let intervalSeconds: TimeInterval = 5
+	/// Longer than this and a beat is given up, so one held up on a slow
+	/// network doesn't keep the timer's beats waiting (`beatsInFlight`) for
+	/// URLSession's default minute.
+	private static let beatTimeout: TimeInterval = 15
 
 	// Mutated only on the main thread (all entry points are main-thread VM calls).
 	private var guestName = ""
@@ -65,6 +72,11 @@ final class SessionHeartbeat {
 	private var schedule = HeartbeatSchedule()
 	private var timer: Timer?
 	private var commands = CommandLedger()
+	/// Beats sent and not yet answered. The timer skips its beat while one is
+	/// out, so a slow network gets one beat at a time rather than a queue of
+	/// them every 5 s, arriving in any order. A change of state, an answer or
+	/// a request still goes at once.
+	private var beatsInFlight = 0
 
 	// MARK: - Config (Info.plist, Cloud-injected; empty → inert)
 
@@ -221,6 +233,7 @@ final class SessionHeartbeat {
 			stopTimer()
 			return
 		}
+		guard beatsInFlight == 0 else { return }
 		sendBeat()
 	}
 
@@ -257,11 +270,14 @@ final class SessionHeartbeat {
 			}
 		}
 		request.httpBody = try? JSONSerialization.data(withJSONObject: beat)
+		request.timeoutInterval = Self.beatTimeout
+		beatsInFlight += 1
 
 		// Diagnostics follow the FR-004 discipline: log only the HTTP status or
 		// the error category — never the service-token secret, the URL, or the
 		// guest name.
 		URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+			DispatchQueue.main.async { self?.beatsInFlight -= 1 }
 			if let error {
 				logger.error("Heartbeat send failed: \(error.localizedDescription, privacy: .public)")
 			} else if let http = response as? HTTPURLResponse,
