@@ -1117,6 +1117,22 @@ class AudioEngine: NSObject, ObservableObject {
         )
     }
 
+    /// The inputs the guest's picker lists, as the Cloud heartbeat reports
+    /// them: the bound one marked, and each named by `ref` rather than its
+    /// UID. Main thread.
+    func inputChoices(ref: (String) -> String) -> [SessionDiagnostics.InputChoice] {
+        let bound = currentInput?.device.uniqueID
+        return hardwareInputDevices().prefix(SessionDiagnostics.maxInputChoices).map { device in
+            SessionDiagnostics.InputChoice(
+                ref: ref(device.uniqueID),
+                transport: audioDeviceID(forUID: device.uniqueID).flatMap { transportType(for: $0) },
+                manufacturer: device.manufacturer,
+                name: device.localizedName,
+                current: device.uniqueID == bound
+            )
+        }
+    }
+
     // MARK: - Recording lifecycle
 
     /// Begin a recording. The AVAssetWriter streams samples directly to

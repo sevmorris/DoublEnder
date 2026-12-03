@@ -91,6 +91,29 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertTrue(JSONSerialization.isValidJSONObject(info.json))
     }
 
+    /// The list of inputs keeps to the same rule as the bound one, and names
+    /// each by its ref, never its UID.
+    func testInputChoicesFollowTheNameRule() {
+        let headset = SessionDiagnostics.InputChoice(
+            ref: "2", transport: kAudioDeviceTransportTypeBluetooth, manufacturer: "Apple Inc.",
+            name: "Jane's AirPods Pro", current: false
+        )
+        XCTAssertNil(headset.name)
+        XCTAssertEqual(headset.json["ref"] as? String, "2")
+        XCTAssertEqual(headset.json["transport"] as? String, "bluetooth")
+        XCTAssertEqual(headset.json["current"] as? Bool, false)
+        XCTAssertFalse("\(headset.json)".contains("Jane"))
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(headset.json))
+
+        let mic = SessionDiagnostics.InputChoice(
+            ref: "1", transport: kAudioDeviceTransportTypeUSB, manufacturer: "Shure",
+            name: "Shure MV7", current: true
+        )
+        XCTAssertEqual(mic.json["name"] as? String, "Shure MV7")
+        XCTAssertEqual(mic.json["current"] as? Bool, true)
+        XCTAssertEqual(Set(mic.json.keys), ["ref", "transport", "manufacturer", "name", "current"])
+    }
+
     func testInputInfoDescribesTheFormat() throws {
         let format = try makeFormat(channels: 2, bits: 24, layout: channelLayout(
             tag: kAudioChannelLayoutTag_UseChannelDescriptions,
@@ -488,6 +511,53 @@ final class RemoteCommandTests: XCTestCase {
         XCTAssertEqual(RemoteCommand.answer(toReminderIn: .recording), .started)
         XCTAssertEqual(RemoteCommand.answer(toReminderIn: .selectingMic), .refused)
         XCTAssertEqual(RemoteCommand.answer(toReminderIn: .error("x")), .refused)
+    }
+
+    func testReadsAnInputSwitch() {
+        XCTAssertEqual(list(#"{"commands":[{"id":"c5","kind":"switch","input":"2"}]}"#),
+                       [RemoteCommand(id: "c5", kind: .switchInput, input: "2")])
+    }
+
+    /// A switch has to say which input, in the shape of a ref.
+    func testASwitchWithoutAnInputIsPassedOver() {
+        for item in [#"{"id":"c5","kind":"switch"}"#,
+                     #"{"id":"c5","kind":"switch","input":""}"#,
+                     #"{"id":"c5","kind":"switch","input":2}"#,
+                     #"{"id":"c5","kind":"switch","input":"usb"}"#,
+                     #"{"id":"c5","kind":"switch","input":"12345"}"#,
+                     #"{"id":"c5","kind":"switch","input":"-1"}"#] {
+            XCTAssertTrue(list(#"{"commands":[\#(item)]}"#).isEmpty, item)
+        }
+    }
+
+    func testTheAppSaysItTakesInputSwitches() {
+        XCTAssertTrue(RemoteCommand.Kind.allCases.map(\.rawValue).contains("switch"))
+    }
+
+    /// The guest is asked only while ready to record, and only about an input
+    /// that is there and isn't the one in use.
+    func testASwitchIsAskedOnlyWhenReadyAndThere() {
+        XCTAssertNil(RemoteCommand.answer(toSwitchTo: "mv7", current: "built-in", in: .ready))
+        XCTAssertEqual(RemoteCommand.answer(toSwitchTo: "mv7", current: "mv7", in: .ready), .started)
+        XCTAssertEqual(RemoteCommand.answer(toSwitchTo: nil, current: "built-in", in: .ready), .refused)
+        XCTAssertEqual(RemoteCommand.answer(toSwitchTo: "mv7", current: "built-in", in: .recording), .refused)
+        XCTAssertEqual(RemoteCommand.answer(toSwitchTo: "mv7", current: "built-in", in: .selectingMic), .refused)
+        XCTAssertEqual(RemoteCommand.answer(toSwitchTo: "mv7", current: "built-in", in: .error("x")), .refused)
+    }
+
+    /// Refs are handed out in order and stay with their device.
+    func testInputRefsStayWithTheirDevice() {
+        var refs = InputRefs()
+        XCTAssertEqual(refs.ref(for: "BuiltInMicrophoneDevice"), "1")
+        XCTAssertEqual(refs.ref(for: "AppleUSBAudioEngine:Shure:MV7"), "2")
+        XCTAssertEqual(refs.ref(for: "BuiltInMicrophoneDevice"), "1")
+        XCTAssertEqual(refs.uid(for: "2"), "AppleUSBAudioEngine:Shure:MV7")
+        XCTAssertNil(refs.uid(for: "3"))
+        XCTAssertTrue(InputRefs.isRef("2"))
+        XCTAssertTrue(InputRefs.isRef("12"))
+        XCTAssertFalse(InputRefs.isRef(""))
+        XCTAssertFalse(InputRefs.isRef("12345"))
+        XCTAssertFalse(InputRefs.isRef("٣"))
     }
 
     func testALongLogKeepsItsStartAndEnd() {

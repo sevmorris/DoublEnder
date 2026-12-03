@@ -321,6 +321,46 @@ enum ProducerRecordReminder {
         FloatingNotice.close(closing)
     }
 }
+
+/// Suggests another of the Mac's inputs, which the producer picked on the
+/// dashboard. SWITCH brings the recorder forward, where the new input's name
+/// and meter show, and `onSwitch` picks it as the faceplate's picker does.
+/// Nothing changes otherwise. A newer suggestion replaces it.
+enum ProducerInputSuggestion {
+    private(set) static var panel: NSPanel?
+
+    static func message(offered: String, current: String?) -> String {
+        let suggestion = "Your producer suggests recording from \(offered)."
+        guard let current else { return suggestion }
+        return "\(suggestion) DoublEnder is recording from \(current) now."
+    }
+
+    static func present(offered: String, current: String?,
+                        onSwitch: @escaping () -> Void, onKeep: @escaping () -> Void) {
+        dismiss()
+        let view = ThemedConfirmationView(
+            iconName: "mic.fill",
+            title: "Switch microphone?",
+            message: message(offered: offered, current: current),
+            secondary: (label: "KEEP CURRENT", action: {
+                dismiss()
+                onKeep()
+            }),
+            acknowledgeLabel: "SWITCH"
+        ) {
+            dismiss()
+            showRecorder()
+            onSwitch()
+        }
+        panel = FloatingNotice.show(view)
+    }
+
+    static func dismiss() {
+        guard let closing = panel else { return }
+        panel = nil
+        FloatingNotice.close(closing)
+    }
+}
 #endif
 
 /// Brings DoublEnder and its recorder forward, from a floating notice: the

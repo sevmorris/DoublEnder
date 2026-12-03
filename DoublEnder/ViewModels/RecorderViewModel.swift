@@ -157,6 +157,11 @@ class RecorderViewModel: ObservableObject {
     /// RECORD on the producer's reminder, for the faceplate to start the take
     /// as PRESS TO RECORD does. Main thread.
     let recordRequests = PassthroughSubject<Void, Never>()
+    /// What the dashboard calls each input this launch has reported.
+    private var inputRefs = InputRefs()
+    /// The producer's suggested input that the guest hasn't answered: its
+    /// command's id. A take starting first answers it.
+    private var pendingInputSuggestion: String?
     #endif
 
     @Published var selectedInputDeviceID: String = "" {
@@ -311,7 +316,9 @@ class RecorderViewModel: ObservableObject {
             SessionHeartbeat.shared.deactivate()
             ProducerLogRequest.dismiss()
             ProducerRecordReminder.dismiss()
+            ProducerInputSuggestion.dismiss()
             pendingReminder = nil
+            pendingInputSuggestion = nil
             // Never strand the user in a cloud-only terminal state. The file
             // is already safe on the Desktop and the pending-upload record is
             // deliberately preserved for whenever cloud is switched back on.
@@ -611,7 +618,10 @@ class RecorderViewModel: ObservableObject {
                 default: break
                 }
                 SessionHeartbeat.shared.appStateChanged(isRecording: isRecording, isUploading: isUploading)
-                if isRecording { self?.answerReminder() }
+                if isRecording {
+                    self?.answerReminder()
+                    self?.withdrawInputSuggestion()
+                }
             }
             .store(in: &cancellables)
         SessionHeartbeat.shared.hasWaitingUpload = { [weak self] in
@@ -1328,7 +1338,65 @@ class RecorderViewModel: ObservableObject {
                 SessionHeartbeat.shared.report(.declined, for: command.id)
             })
             SessionHeartbeat.shared.report(.shown, for: command.id)
+        case .switchInput:
+            suggestInput(command)
         }
+    }
+
+    /// The producer suggests one of the Mac's other inputs. Nothing changes
+    /// unless the guest clicks SWITCH, which is the same as picking it on the
+    /// faceplate, so it comes back by itself if it drops out.
+    private func suggestInput(_ command: RemoteCommand) {
+        let target = command.input.flatMap { inputRefs.uid(for: $0) }
+            .flatMap { uid in hardwareInputDevices.first { $0.uniqueID == uid && $0.isConnected } }
+        if let answer = RemoteCommand.answer(toSwitchTo: target?.uniqueID, current: selectedInputDeviceID, in: state) {
+            SessionHeartbeat.shared.report(answer, for: command.id)
+            return
+        }
+        guard let target else { return }
+        logger.info("Suggesting another input, at the producer's request")
+        DiagnosticLogger.shared.log("INPUT SUGGESTION // from the producer", level: .event)
+        pendingInputSuggestion = command.id
+        let current = availableInputDevices.first { $0.uniqueID == selectedInputDeviceID }?.localizedName
+        ProducerInputSuggestion.present(offered: target.localizedName, current: current, onSwitch: { [weak self] in
+            self?.switchFromSuggestion(to: target.uniqueID, for: command.id)
+        }, onKeep: { [weak self] in
+            guard let self, self.pendingInputSuggestion == command.id else { return }
+            self.pendingInputSuggestion = nil
+            DiagnosticLogger.shared.log("INPUT SUGGESTION // kept the current input", level: .event)
+            SessionHeartbeat.shared.report(.declined, for: command.id)
+        })
+        SessionHeartbeat.shared.report(.shown, for: command.id)
+    }
+
+    /// SWITCH on the producer's suggestion. The suggestion floats over other
+    /// apps and waits, so the recorder may have moved on since: a take, or
+    /// the input gone, and nothing changes.
+    private func switchFromSuggestion(to uid: String, for id: String) {
+        guard pendingInputSuggestion == id else { return }
+        pendingInputSuggestion = nil
+        // A take being saved, or RECORD waiting for the input, is as good as a take.
+        guard !isFinalizingRecording, startWait == nil else {
+            SessionHeartbeat.shared.report(.refused, for: id)
+            return
+        }
+        let present = hardwareInputDevices.contains { $0.uniqueID == uid && $0.isConnected }
+        if let answer = RemoteCommand.answer(toSwitchTo: present ? uid : nil, current: selectedInputDeviceID, in: state) {
+            SessionHeartbeat.shared.report(answer, for: id)
+            return
+        }
+        DiagnosticLogger.shared.log("INPUT SUGGESTION // switched", level: .event)
+        chooseInput(uid)
+        SessionHeartbeat.shared.report(.started, for: id)
+    }
+
+    /// A take started over the producer's suggestion, which can't be taken
+    /// now: it closes, and the producer sees the app couldn't.
+    private func withdrawInputSuggestion() {
+        guard let id = pendingInputSuggestion else { return }
+        pendingInputSuggestion = nil
+        ProducerInputSuggestion.dismiss()
+        SessionHeartbeat.shared.report(.refused, for: id)
     }
 
     /// RECORD on the producer's reminder, which has brought the recorder
@@ -1632,6 +1700,11 @@ class RecorderViewModel: ObservableObject {
             payload["lastUpload"] = lastUploadResult.rawValue
         }
         payload["waitingUploads"] = waitingUploads
+        // The other inputs the guest could pick, for the producer to suggest one.
+        let inputs = audioEngine.inputChoices { inputRefs.ref(for: $0) }
+        if !inputs.isEmpty {
+            payload["inputs"] = inputs.map(\.json)
+        }
         // Before the first take there is no name in the beat yet. The one last
         // typed here helps the producer tell who is waiting.
         if !isCurrentlyRecording, lastTake == nil, let name = SessionDiagnostics.clipped(lastGuestName) {

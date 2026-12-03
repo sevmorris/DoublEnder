@@ -300,6 +300,19 @@ struct RemoteCommand: Equatable {
 		case log
 		/// Remind the guest to start recording.
 		case remind
+		/// Suggest one of the Mac's other inputs, which the guest switches to
+		/// or not. It names the input by its `InputRefs` ref.
+		case switchInput = "switch"
+	}
+
+	/// How a suggested input is answered at once, or nil when the guest is
+	/// asked. Only a recorder ready to record is asked: a take can't change
+	/// inputs, and neither can a recorder waiting on something else. An input
+	/// that has gone, or a ref this launch never gave, can't be switched to;
+	/// the input already in use is what was asked for.
+	static func answer(toSwitchTo target: String?, current: String, in state: AppState) -> Status? {
+		guard case .ready = state, let target else { return .refused }
+		return target == current ? .started : nil
 	}
 
 	/// How a reminder to record is answered at once, or nil when it is shown:
@@ -332,9 +345,11 @@ struct RemoteCommand: Equatable {
 
 	let id: String
 	let kind: Kind
+	/// The input a switch names (`InputRefs`); nil for every other kind.
+	var input: String? = nil
 
 	/// The commands in a beat's response. A kind this app doesn't know, or
-	/// anything malformed, is passed over.
+	/// anything malformed, is passed over: a switch without an input too.
 	static func list(inBeatResponse data: Data?) -> [RemoteCommand] {
 		guard let data,
 			  let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -342,7 +357,9 @@ struct RemoteCommand: Equatable {
 		return items.compactMap { item in
 			guard let id = item["id"] as? String, !id.isEmpty, id.count <= 64,
 				  let kind = (item["kind"] as? String).flatMap(Kind.init) else { return nil }
-			return RemoteCommand(id: id, kind: kind)
+			guard kind == .switchInput else { return RemoteCommand(id: id, kind: kind) }
+			guard let input = item["input"] as? String, InputRefs.isRef(input) else { return nil }
+			return RemoteCommand(id: id, kind: kind, input: input)
 		}
 	}
 }
@@ -366,6 +383,35 @@ struct CommandLedger: Equatable {
 		for (id, status) in answers where pending[id] == status {
 			pending[id] = nil
 		}
+	}
+}
+
+/// What the dashboard calls each of the Mac's inputs: "1", "2", … in the
+/// order this launch first reported them. A device's UID never leaves the Mac,
+/// so a switch names an input by its ref and only the app can tell which
+/// device that is. A ref stays with its device for the life of the launch,
+/// which is the life of its dashboard row, so a switch the producer chose from
+/// an older beat still means the same device, and a device that comes back
+/// with the same UID keeps its ref.
+struct InputRefs: Equatable {
+	private var byUID: [String: String] = [:]
+	private var uidByRef: [String: String] = [:]
+
+	/// The shape of a ref, which `RemoteCommand.list` holds a switch to.
+	static func isRef(_ text: String) -> Bool {
+		(1...4).contains(text.count) && text.allSatisfy { $0.isASCII && $0.isNumber }
+	}
+
+	mutating func ref(for uid: String) -> String {
+		if let ref = byUID[uid] { return ref }
+		let ref = String(byUID.count + 1)
+		byUID[uid] = ref
+		uidByRef[ref] = uid
+		return ref
+	}
+
+	func uid(for ref: String) -> String? {
+		uidByRef[ref]
 	}
 }
 
@@ -445,8 +491,8 @@ struct HeartbeatSchedule: Equatable {
 
 /// What the Cloud heartbeat tells the dashboard about the guest's Mac, input
 /// and take, so a producer can troubleshoot a session from afar: which macOS
-/// and which Mac, what kind of input in what format, whether the take is
-/// healthy, and how the last one ended.
+/// and which Mac, what kind of input in what format, which other inputs the
+/// guest could pick, whether the take is healthy, and how the last one ended.
 ///
 /// Privacy: facts about the hardware and software, never about the person.
 /// No computer or account name, serial number, hardware UUID, device UID,
@@ -588,6 +634,38 @@ enum SessionDiagnostics {
 			if let sampleFormat { json["sampleFormat"] = sampleFormat }
 			if let layout { json["layout"] = layout }
 			if let meterMatchesFile { json["meterMatchesFile"] = meterMatchesFile }
+			return json
+		}
+	}
+
+	/// The most inputs a beat lists. A Mac with more is a studio that won't
+	/// be switched from afar.
+	static let maxInputChoices = 12
+
+	/// One of the inputs the guest's picker lists, so the producer can see
+	/// what else the Mac has and suggest one (`RemoteCommand.Kind.switchInput`).
+	/// The same rule as `InputInfo` for its name, and a ref (`InputRefs`) in
+	/// place of the device's UID.
+	struct InputChoice: Equatable {
+		let ref: String
+		let transport: String
+		let manufacturer: String?
+		let name: String?
+		/// The input the recorder is on.
+		let current: Bool
+
+		init(ref: String, transport: UInt32?, manufacturer: String?, name: String?, current: Bool) {
+			self.ref = ref
+			self.transport = SessionDiagnostics.transportName(transport)
+			self.manufacturer = SessionDiagnostics.clipped(manufacturer)
+			self.name = SessionDiagnostics.reportableName(name, transport: transport)
+			self.current = current
+		}
+
+		var json: [String: Any] {
+			var json: [String: Any] = ["ref": ref, "transport": transport, "current": current]
+			if let manufacturer { json["manufacturer"] = manufacturer }
+			if let name { json["name"] = name }
 			return json
 		}
 	}
