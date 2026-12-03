@@ -1,6 +1,6 @@
 # DoublEnder — Theory of Operation
 
-**Version:** 2.11.4lr
+**Version:** 2.11.5lr
 
 ---
 
