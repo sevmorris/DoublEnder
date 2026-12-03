@@ -55,6 +55,14 @@ struct RecorderMainPanel: View {
             Spacer(minLength: FaceplateDesign.vpInnerPad)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if GCS_ENABLED
+        // RECORD on the producer's reminder: the same as PRESS TO RECORD, and
+        // never a stop.
+        .onReceive(viewModel.recordRequests) { _ in
+            guard case .ready = viewModel.state else { return }
+            handleRecordTap()
+        }
+        #endif
     }
 
     // MARK: - Bottom info row

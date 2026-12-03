@@ -285,7 +285,50 @@ enum ProducerLogRequest {
         FloatingNotice.close(closing)
     }
 }
+
+/// Reminds the guest to start recording, when the producer sees on the
+/// dashboard that they haven't. RECORD brings the recorder forward and then
+/// `onRecord` starts the take as PRESS TO RECORD does, name prompt and all, so
+/// nothing records without the guest's click. A newer reminder replaces it.
+enum ProducerRecordReminder {
+    private(set) static var panel: NSPanel?
+
+    static let message = "Your producer is ready for you to start recording."
+
+    static func present(onRecord: @escaping () -> Void, onNotYet: @escaping () -> Void) {
+        dismiss()
+        let view = ThemedConfirmationView(
+            iconName: "record.circle",
+            title: "Ready to record?",
+            message: message,
+            secondary: (label: "NOT YET", action: {
+                dismiss()
+                onNotYet()
+            }),
+            acknowledgeLabel: "RECORD"
+        ) {
+            dismiss()
+            showRecorder()
+            onRecord()
+        }
+        // Above the middle, clear of a log request.
+        panel = FloatingNotice.show(view, raised: 160)
+    }
+
+    static func dismiss() {
+        guard let closing = panel else { return }
+        panel = nil
+        FloatingNotice.close(closing)
+    }
+}
 #endif
+
+/// Brings DoublEnder and its recorder forward, from a floating notice: the
+/// input picker, RECORD and STOP are all on the faceplate.
+private func showRecorder() {
+    NSApp.activate(ignoringOtherApps: true)
+    NSApp.windows.first { $0 is FaceplateWindow }?.makeKeyAndOrderFront(nil)
+}
 
 /// Tells a guest that a take has gone without a voice. A guest recording a call
 /// has the call in front and the app behind it, so this floats above every app,
@@ -304,7 +347,7 @@ enum NoVoiceAlert {
             message: message(heardEarlier: heardEarlier),
             secondary: (label: "OPEN DOUBLENDER", action: {
                 dismiss()
-                showApp()
+                showRecorder()
             })
         ) {
             dismiss()
@@ -327,12 +370,6 @@ enum NoVoiceAlert {
         }
         return "Recording, but no voice heard in \(VoiceDetector.warnBeforeVoiceSeconds / 60) minutes. "
             + "Check that the right microphone is selected and turned up."
-    }
-
-    /// The input picker and STOP are both on the faceplate.
-    private static func showApp() {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.windows.first { $0 is FaceplateWindow }?.makeKeyAndOrderFront(nil)
     }
 }
 

@@ -298,6 +298,20 @@ struct RemoteCommand: Equatable {
 		case retry
 		/// Ask the guest to send the diagnostic log.
 		case log
+		/// Remind the guest to start recording.
+		case remind
+	}
+
+	/// How a reminder to record is answered at once, or nil when it is shown:
+	/// only a recorder that is ready to record shows it. A take already under
+	/// way is what it asked for. Anything else, asking for the microphone, an
+	/// upload or an error, can't take a RECORD now.
+	static func answer(toReminderIn state: AppState) -> Status? {
+		switch state {
+		case .ready: return nil
+		case .recording: return .started
+		default: return .refused
+		}
 	}
 
 	/// What the app says became of one.

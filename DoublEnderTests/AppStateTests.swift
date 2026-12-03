@@ -470,6 +470,26 @@ final class RemoteCommandTests: XCTestCase {
                        [RemoteCommand(id: "c3", kind: .log)])
     }
 
+    func testReadsAReminderToRecord() {
+        XCTAssertEqual(list(#"{"commands":[{"id":"c4","kind":"remind"}]}"#),
+                       [RemoteCommand(id: "c4", kind: .remind)])
+    }
+
+    /// The beat says which commands the app takes, so a dashboard that knows
+    /// the reminder offers it.
+    func testTheAppSaysItTakesReminders() {
+        XCTAssertTrue(RemoteCommand.Kind.allCases.map(\.rawValue).contains("remind"))
+    }
+
+    /// Only a recorder ready to record shows the reminder, and nothing in it
+    /// starts a take.
+    func testAReminderIsShownOnlyWhenReadyToRecord() {
+        XCTAssertNil(RemoteCommand.answer(toReminderIn: .ready))
+        XCTAssertEqual(RemoteCommand.answer(toReminderIn: .recording), .started)
+        XCTAssertEqual(RemoteCommand.answer(toReminderIn: .selectingMic), .refused)
+        XCTAssertEqual(RemoteCommand.answer(toReminderIn: .error("x")), .refused)
+    }
+
     func testALongLogKeepsItsStartAndEnd() {
         let text = "HEAD" + String(repeating: "x", count: 2000) + "TAIL"
         let clipped = RemoteCommand.clippedLog(text, limit: 400)

@@ -150,6 +150,13 @@ class RecorderViewModel: ObservableObject {
     /// How the latest upload ended, for the heartbeat; nil while one runs and
     /// from the next take on.
     private var lastUploadResult: SessionDiagnostics.UploadResult?
+    /// The producer's reminder to record that the guest hasn't answered with a
+    /// take or NOT YET: its command's id. The next take answers it, from the
+    /// reminder's RECORD or the faceplate's.
+    private var pendingReminder: String?
+    /// RECORD on the producer's reminder, for the faceplate to start the take
+    /// as PRESS TO RECORD does. Main thread.
+    let recordRequests = PassthroughSubject<Void, Never>()
     #endif
 
     @Published var selectedInputDeviceID: String = "" {
@@ -303,6 +310,8 @@ class RecorderViewModel: ObservableObject {
             // see this instance stop beating rather than keep reporting idle.
             SessionHeartbeat.shared.deactivate()
             ProducerLogRequest.dismiss()
+            ProducerRecordReminder.dismiss()
+            pendingReminder = nil
             // Never strand the user in a cloud-only terminal state. The file
             // is already safe on the Desktop and the pending-upload record is
             // deliberately preserved for whenever cloud is switched back on.
@@ -593,7 +602,7 @@ class RecorderViewModel: ObservableObject {
         // Inert until the first recordingStarted().
         $state
             .receive(on: DispatchQueue.main)
-            .sink { newState in
+            .sink { [weak self] newState in
                 var isRecording = false
                 var isUploading = false
                 switch newState {
@@ -602,6 +611,7 @@ class RecorderViewModel: ObservableObject {
                 default: break
                 }
                 SessionHeartbeat.shared.appStateChanged(isRecording: isRecording, isUploading: isUploading)
+                if isRecording { self?.answerReminder() }
             }
             .store(in: &cancellables)
         SessionHeartbeat.shared.hasWaitingUpload = { [weak self] in
@@ -1301,7 +1311,45 @@ class RecorderViewModel: ObservableObject {
                 SessionHeartbeat.shared.report(.declined, for: command.id)
             })
             SessionHeartbeat.shared.report(.shown, for: command.id)
+        case .remind:
+            if let answer = RemoteCommand.answer(toReminderIn: state) {
+                SessionHeartbeat.shared.report(answer, for: command.id)
+                return
+            }
+            logger.info("Reminding the guest to record, at the producer's request")
+            DiagnosticLogger.shared.log("RECORD REMINDER // from the producer", level: .event)
+            pendingReminder = command.id
+            ProducerRecordReminder.present(onRecord: { [weak self] in
+                self?.recordFromReminder()
+            }, onNotYet: { [weak self] in
+                guard let self, self.pendingReminder == command.id else { return }
+                self.pendingReminder = nil
+                DiagnosticLogger.shared.log("RECORD REMINDER // not yet", level: .event)
+                SessionHeartbeat.shared.report(.declined, for: command.id)
+            })
+            SessionHeartbeat.shared.report(.shown, for: command.id)
         }
+    }
+
+    /// RECORD on the producer's reminder, which has brought the recorder
+    /// forward. The faceplate starts the take as PRESS TO RECORD does, after
+    /// the name prompt, once this click is over. Not over another dialog, and
+    /// not when RECORD is disabled: the guest sees the recorder and why.
+    private func recordFromReminder() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, case .ready = self.state, self.canStartRecording,
+                  !ModalGate.isPresenting else { return }
+            self.recordRequests.send()
+        }
+    }
+
+    /// A take started, from the reminder or not: the reminder is answered and,
+    /// if it is still up, closes.
+    private func answerReminder() {
+        guard let id = pendingReminder else { return }
+        pendingReminder = nil
+        ProducerRecordReminder.dismiss()
+        SessionHeartbeat.shared.report(.started, for: id)
     }
 
     /// The producer asked the dashboard to stop this take. The same stop as the
