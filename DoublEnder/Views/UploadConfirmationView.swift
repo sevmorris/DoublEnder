@@ -330,7 +330,7 @@ enum ProducerInputSuggestion {
     private(set) static var panel: NSPanel?
 
     static func message(offered: String, current: String?) -> String {
-        let suggestion = "Your producer suggests recording from \(offered)."
+        let suggestion = "Seven suggests recording from \(offered)."
         guard let current else { return suggestion }
         return "\(suggestion) DoublEnder is recording from \(current) now."
     }
