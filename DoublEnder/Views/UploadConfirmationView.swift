@@ -293,7 +293,7 @@ enum ProducerLogRequest {
 enum ProducerRecordReminder {
     private(set) static var panel: NSPanel?
 
-    static let message = "Your producer is ready for you to start recording."
+    static let message = "Seven is ready for you to start recording."
 
     static func present(onRecord: @escaping () -> Void, onNotYet: @escaping () -> Void) {
         dismiss()
