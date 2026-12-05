@@ -34,6 +34,8 @@ struct ContentView: View {
                 .position(FaceplateDesign.redLEDPosition)
                 .allowsHitTesting(isRecordingState)
                 .help(isRecordingState ? "Recording in progress" : "")
+
+            FaceplateWindowControls()
         }
         .frame(width: FaceplateDesign.windowSize.width, height: FaceplateDesign.windowSize.height)
         .background(WindowDragArea())

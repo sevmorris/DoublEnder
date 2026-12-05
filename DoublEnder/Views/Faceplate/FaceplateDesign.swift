@@ -136,6 +136,25 @@ enum FaceplateDesign {
     /// Red recording LED — beside the RECORDING label (lower).
     static let redLEDPosition = CGPoint(x: ledColumnX, y: s(recordingLabelCentreY))
 
+    // MARK: - Window controls
+    //
+    // The window is borderless, so AppKit draws no traffic lights; the plate
+    // carries its own Close and Minimize buttons in its top-left corner. Like
+    // the LEDs they are images, not part of the plate art, and each supplies
+    // its own recessed well and metal ring. The art is cropped to the ring, so
+    // the size below is the button as seen. Positions are in base-design
+    // points, inside the plate's rounded corner and clear of the screen bezel.
+
+    /// Diameter of each window-control button.
+    static let windowControlSize: CGFloat = s(16)
+    /// The raised cap's share of the button's diameter, measured off the art:
+    /// the disc inside the well, which sinks while the button is held.
+    static let windowControlCapFraction: CGFloat = 0.78
+    /// Close, nearest the corner, as on a title bar.
+    static let closeButtonPosition = CGPoint(x: s(25), y: s(25))
+    /// Minimize, to the right of Close.
+    static let minimizeButtonPosition = CGPoint(x: s(46.5), y: s(25))
+
     /// Shared typography for the bottom-row metadata strip.
     static let metadataFont = Font.system(size: s(8.5), weight: .medium, design: .monospaced)
 
