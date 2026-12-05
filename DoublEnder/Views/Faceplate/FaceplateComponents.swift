@@ -316,6 +316,86 @@ struct WindowDragArea: View {
     }
 }
 
+// MARK: - Window controls
+
+/// Close and Minimize, in the top-left corner of the plate. The recorder's
+/// window is borderless, so AppKit draws no traffic lights; these take their
+/// place. Close sends `performClose`, as ⌘W does, so it meets the same
+/// recording and upload checks as ⌘Q (FaceplateWindow.performClose); Minimize
+/// sends `performMiniaturize`, as ⌘M does.
+struct FaceplateWindowControls: View {
+    var body: some View {
+        ZStack {
+            FaceplateWindowButton(image: "de_close_button", label: "Close") { $0.performClose(nil) }
+                .position(FaceplateDesign.closeButtonPosition)
+            FaceplateWindowButton(image: "de_minimize_button", label: "Minimize") { $0.performMiniaturize(nil) }
+                .position(FaceplateDesign.minimizeButtonPosition)
+        }
+    }
+}
+
+private struct FaceplateWindowButton: View {
+    let image: String
+    let label: String
+    let action: (NSWindow) -> Void
+
+    /// Holds the anchor view without making SwiftUI re-render, as in
+    /// `WindowDragArea`. It sits behind the button rather than in its label,
+    /// because the pressed style draws the label twice.
+    private final class Anchor {
+        weak var view: NSView?
+    }
+
+    @State private var anchor = Anchor()
+
+    var body: some View {
+        Button {
+            if let window = anchor.view?.window { action(window) }
+        } label: {
+            Image(image)
+                .resizable()
+                .frame(width: FaceplateDesign.windowControlSize, height: FaceplateDesign.windowControlSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(FaceplateWindowButtonStyle())
+        .focusEffectDisabled()
+        .background(ViewAnchor { anchor.view = $0 })
+        .accessibilityLabel(label)
+        .help(label)
+        // Like the traffic lights, the click that brings the app forward
+        // also presses the button.
+        .allowsWindowActivationEvents(true)
+    }
+}
+
+/// Pushes the cap into its well while the button is held: the disc inside the
+/// ring shrinks a little, darkens, and takes a shadow from the well's upper
+/// wall, which hides the highlight along its top edge. The ring stays put, as
+/// a real button's bezel does. The art is lit from above — the cap's top edge
+/// bright, the well's upper wall dark — and the shadow follows that light.
+private struct FaceplateWindowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        let size = FaceplateDesign.windowControlSize
+        let cap = size * FaceplateDesign.windowControlCapFraction
+        configuration.label
+            .overlay {
+                if configuration.isPressed {
+                    ZStack {
+                        configuration.label
+                            .mask(Circle().frame(width: cap, height: cap))
+                            .scaleEffect(0.95)
+                            .brightness(-0.08)
+                        Circle()
+                            .fill(Color.black.opacity(0.10)
+                                .shadow(.inner(color: .black.opacity(0.65), radius: size * 0.07, y: size * 0.06)))
+                            .frame(width: cap, height: cap)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
 // MARK: - Secondary surface components
 
 struct FaceplateSecondaryCard<Content: View>: View {

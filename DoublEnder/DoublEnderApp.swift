@@ -307,12 +307,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    /// A Dock click with nothing on screen brings the recorder back —
-    /// except while a launch prompt is keeping it hidden. Answering false
-    /// keeps SwiftUI from presenting a scene of its own.
+    /// A Dock click brings the recorder back when nothing is on screen or
+    /// the recorder is minimized — except while a launch prompt is keeping
+    /// it hidden. Answering false keeps SwiftUI from presenting a scene of
+    /// its own, and AppKit from restoring a minimized window by itself.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag && NSApp.modalWindow == nil {
-            mainWindow?.makeKeyAndOrderFront(nil)
+        if let window = mainWindow, NSApp.modalWindow == nil, !flag || window.isMiniaturized {
+            window.bringToFront()
         }
         return false
     }
@@ -508,7 +509,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     vm.quitWhenUploaded = true
                     #endif
                     NSApp.activate(ignoringOtherApps: true)
-                    self?.mainWindow?.makeKeyAndOrderFront(nil)
+                    self?.mainWindow?.bringToFront()
                 } else {
                     #if GCS_ENABLED
                     self?.offerGuestUninstallIfNeeded()
@@ -915,8 +916,10 @@ final class FaceplateWindow: NSWindow {
 
     init<Content: View>(rootView: Content) {
         let hostingView = NSHostingView(rootView: rootView)
+        // Miniaturizable as well: a borderless window ignores `miniaturize`
+        // without it. It draws no title bar; only `.titled` does.
         super.init(contentRect: NSRect(origin: .zero, size: hostingView.fittingSize),
-                   styleMask: [.borderless], backing: .buffered, defer: false)
+                   styleMask: [.borderless, .miniaturizable], backing: .buffered, defer: false)
         contentView = hostingView
         title = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "DoublEnder"
         isReleasedWhenClosed = false
@@ -951,5 +954,19 @@ final class FaceplateWindow: NSWindow {
         if delegate?.windowShouldClose?(self) ?? true {
             close()
         }
+    }
+
+    /// AppKit's performMiniaturize flashes the minimize button first and
+    /// beeps when there is none, as in a borderless window. The faceplate's
+    /// Minimize button and Window ▸ Minimize (⌘M) both come here.
+    override func performMiniaturize(_ sender: Any?) {
+        miniaturize(sender)
+    }
+
+    /// Puts the recorder in front, out of the Dock if it was minimized:
+    /// `makeKeyAndOrderFront` alone leaves a minimized window where it is.
+    func bringToFront() {
+        if isMiniaturized { deminiaturize(nil) }
+        makeKeyAndOrderFront(nil)
     }
 }
