@@ -476,6 +476,58 @@ final class HeartbeatScheduleTests: XCTestCase {
     }
 }
 
+/// The Cloud heartbeat's App Nap opt-out, held while its timer runs.
+final class AppNapHoldTests: XCTestCase {
+
+    private final class Activity: NSObject {}
+
+    func testHoldingTwiceBeginsOneActivityAndReleaseEndsIt() {
+        var begun: [String] = []
+        var ended: [NSObjectProtocol] = []
+        let activity = Activity()
+        let hold = AppNapHold(reason: "beats", begin: { begun.append($0); return activity },
+                              end: { ended.append($0) })
+        XCTAssertFalse(hold.isHeld)
+        hold.hold()
+        hold.hold()
+        XCTAssertEqual(begun, ["beats"])
+        XCTAssertTrue(hold.isHeld)
+        hold.release()
+        XCTAssertEqual(ended.count, 1)
+        XCTAssertTrue(ended.first === activity)
+        XCTAssertFalse(hold.isHeld)
+    }
+
+    func testReleasingWhatIsntHeldDoesNothing() {
+        var ended = 0
+        let hold = AppNapHold(reason: "beats", begin: { _ in Activity() }, end: { _ in ended += 1 })
+        hold.release()
+        hold.hold()
+        hold.release()
+        hold.release()
+        XCTAssertEqual(ended, 1)
+    }
+
+    func testItCanBeHeldAgainAfterARelease() {
+        var begun = 0
+        let hold = AppNapHold(reason: "beats", begin: { _ in begun += 1; return Activity() }, end: { _ in })
+        hold.hold()
+        hold.release()
+        hold.hold()
+        XCTAssertEqual(begun, 2)
+        XCTAssertTrue(hold.isHeld)
+    }
+
+    /// The real ProcessInfo activity, begun and ended without complaint.
+    func testTheDefaultUsesProcessInfo() {
+        let hold = AppNapHold(reason: "DoublEnder tests")
+        hold.hold()
+        XCTAssertTrue(hold.isHeld)
+        hold.release()
+        XCTAssertFalse(hold.isHeld)
+    }
+}
+
 /// What the producer can send back on a beat.
 final class RemoteCommandTests: XCTestCase {
 

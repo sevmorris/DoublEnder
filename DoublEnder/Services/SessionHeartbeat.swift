@@ -71,6 +71,8 @@ final class SessionHeartbeat {
 	/// the re-arm path checks.
 	private var schedule = HeartbeatSchedule()
 	private var timer: Timer?
+	/// Held while the timer runs, so a minimized recorder can't nap.
+	private let napHold = AppNapHold(reason: "Reporting this session to the producer's dashboard every 5 seconds")
 	private var commands = CommandLedger()
 	/// Beats sent and not yet answered. The timer skips its beat while one is
 	/// out, so a slow network gets one beat at a time rather than a queue of
@@ -223,6 +225,7 @@ final class SessionHeartbeat {
 		// Keep beating while modal run loops (name prompt, alerts) are active.
 		RunLoop.main.add(t, forMode: .common)
 		timer = t
+		napHold.hold()
 	}
 
 	/// Timer tick: send the current beat, unless the idle window has elapsed — in
@@ -240,6 +243,7 @@ final class SessionHeartbeat {
 	private func stopTimer() {
 		timer?.invalidate()
 		timer = nil
+		napHold.release()
 	}
 
 	/// POST the current {sessionId, guestName, state, version} and the
@@ -500,6 +504,50 @@ struct HeartbeatSchedule: Equatable {
 
 	mutating func deactivate() {
 		self = HeartbeatSchedule()
+	}
+}
+
+// MARK: - App Nap
+
+/// Keeps App Nap off while held, so the heartbeat's timer keeps its 5 s
+/// whether or not the recorder is in view. Held from the timer's start to its
+/// stop, which `HeartbeatSchedule` bounds, and the Mac may still go to sleep.
+///
+/// Belt and braces, not a fix: on 2026-12-05 a minimized recorder never napped,
+/// since coreaudiod keeps an `audio-in` sleep assertion for the app while
+/// its capture session runs, and a test app that did nap still fired a 5 s timer
+/// on time (on AC power). This covers what that left untested: a Mac on battery,
+/// and a recorder with no input open.
+///
+/// Here, outside the Cloud gate, so that every CI run tests it.
+final class AppNapHold {
+	private let begin: () -> NSObjectProtocol
+	private let end: (NSObjectProtocol) -> Void
+	private var activity: NSObjectProtocol?
+
+	init(reason: String,
+		 begin: ((String) -> NSObjectProtocol)? = nil,
+		 end: ((NSObjectProtocol) -> Void)? = nil) {
+		let begin = begin ?? { reason in
+			ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: reason)
+		}
+		self.begin = { begin(reason) }
+		self.end = end ?? { ProcessInfo.processInfo.endActivity($0) }
+	}
+
+	var isHeld: Bool { activity != nil }
+
+	/// Turns App Nap off; holding it again changes nothing.
+	func hold() {
+		guard activity == nil else { return }
+		activity = begin()
+	}
+
+	/// Lets App Nap back; nothing when it isn't held.
+	func release() {
+		guard let activity else { return }
+		end(activity)
+		self.activity = nil
 	}
 }
 
