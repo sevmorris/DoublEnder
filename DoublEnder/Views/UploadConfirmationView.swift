@@ -364,10 +364,11 @@ enum ProducerInputSuggestion {
 #endif
 
 /// Brings DoublEnder and its recorder forward, from a floating notice: the
-/// input picker, RECORD and STOP are all on the faceplate.
+/// input picker, RECORD and STOP are all on the faceplate. Out of the Dock
+/// too, if the guest minimized it, which `makeKeyAndOrderFront` alone won't do.
 private func showRecorder() {
     NSApp.activate(ignoringOtherApps: true)
-    NSApp.windows.first { $0 is FaceplateWindow }?.makeKeyAndOrderFront(nil)
+    NSApp.windows.lazy.compactMap { $0 as? FaceplateWindow }.first?.bringToFront()
 }
 
 /// Tells a guest that a take has gone without a voice. A guest recording a call
