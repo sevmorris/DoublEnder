@@ -1,7 +1,7 @@
 #!/usr/bin/env zsh
 # release.sh — Build, sign, notarize, package, and publish a DoublEnder release.
 #
-# Usage: ./release.sh <version> [--generated-notes] [--skip-tests]
+# Usage: ./release.sh <version> [--allow-red-ci] [--generated-notes] [--skip-tests]
 #   e.g. ./release.sh 1.6.30lr
 #
 # When the private Cloud overlay (project.cloud.yml) is present, also publishes
@@ -26,11 +26,13 @@ PERMALINK="$PERMALINK_BUCKET/DoublEnder.dmg"
 # One positional argument (the version) plus optional flags in any position.
 # Anything else — including no arguments, or a second positional that isn't a
 # flag — still fails with usage, as it did before the flags existed.
+ALLOW_RED_CI=0
 ALLOW_GENERATED_NOTES=0
 SKIP_TESTS=0
 ARGS=()
 for arg in "$@"; do
     case "$arg" in
+        --allow-red-ci)    ALLOW_RED_CI=1 ;;
         --generated-notes) ALLOW_GENERATED_NOTES=1 ;;
         --skip-tests)      SKIP_TESTS=1 ;;
         *)                 ARGS+=("$arg") ;;
@@ -38,9 +40,10 @@ for arg in "$@"; do
 done
 
 if [[ ${#ARGS[@]} -ne 1 ]]; then
-    echo "Usage: $0 <version> [--generated-notes] [--skip-tests]"
+    echo "Usage: $0 <version> [--allow-red-ci] [--generated-notes] [--skip-tests]"
     echo "  e.g. $0 1.0.0"
     echo ""
+    echo "  --allow-red-ci     Release even when CI is not green for HEAD."
     echo "  --generated-notes  Release without a curated release-notes file,"
     echo "                     generating notes from commit subjects instead."
     echo "  --skip-tests       Skip the test suite (not recommended; use only when"
@@ -334,6 +337,72 @@ if [[ -f "$PROJECT_DIR/project.cloud.yml" ]]; then
         echo "      expected:  $CLOUD_NOTES (private overlay)" >&2
         fail "No Cloud notes for v${CLOUD_VERSION} — write that file in the overlay, or re-run with --generated-notes"
     fi
+fi
+
+# ── CI gate ───────────────────────────────────────────────────────────────────
+# Refuse to cut a release from a commit CI has not proven green. This sits at the
+# end of preflight deliberately: everything below mutates or costs real time —
+# the test suite runs, the version is bumped and committed, a clean Release build
+# runs, the app and the DMG are notarized, and the branch and tag are pushed. A
+# red CI should cost the operator one API call, not a notarization round-trip.
+#
+# HEAD is the right SHA to check. The working-tree-clean assertion above
+# guarantees HEAD fully describes what will be built, and the commits this script
+# makes later (the version bump, and any docs rewrite) do not exist yet — so no
+# run can exist for them. This gate proves the code CI tested is green; it cannot
+# vouch for those release-mechanics commits, which reach CI only when the push
+# below triggers a fresh run.
+#
+# The filter is on the workflow's path, not its name: `name:` is a field inside
+# ci.yml that can be edited without anyone thinking about this gate. It is also
+# not optional — an unfiltered head_sha query also returns GitHub's built-in
+# "pages build and deployment" run, which is green on commits where CI is red.
+#
+# Multiple CI runs can exist for one SHA (a pull_request run and a push run, for
+# instance). The most recent by created_at wins.
+#
+# Ported from WaxOnWaxOff's release.sh, the reference, on 2026-12-05.
+RELEASE_SHA=$(git rev-parse HEAD)
+step "Verifying CI for $RELEASE_SHA"
+
+# `gh` itself is already proven present by the tool loop above; authentication is not.
+CI_STATUS=""; CI_CONCLUSION=""; CI_URL=""; CI_PROBLEM=""; CI_RUN=""
+if ! gh auth status &>/dev/null; then
+    CI_PROBLEM="gh is not authenticated (run 'gh auth login')"
+elif ! CI_RUN=$(gh api "repos/${REPO}/actions/runs?head_sha=${RELEASE_SHA}&per_page=100" \
+        --jq '[.workflow_runs[] | select(.path == ".github/workflows/ci.yml")]
+              | sort_by(.created_at) | last | select(. != null)
+              | "\(.status)\t\(.conclusion)\t\(.html_url)"' 2>/dev/null); then
+    CI_PROBLEM="could not query GitHub Actions — check network access and repository permissions"
+elif [[ -z "$CI_RUN" ]]; then
+    CI_PROBLEM="no CI run exists for this commit (has it been pushed to GitHub?)"
+else
+    CI_STATUS="${CI_RUN%%$'\t'*}"
+    CI_REST="${CI_RUN#*$'\t'}"
+    CI_CONCLUSION="${CI_REST%%$'\t'*}"
+    CI_URL="${CI_REST#*$'\t'}"
+    if [[ "$CI_STATUS" != "completed" ]]; then
+        CI_PROBLEM="CI has not finished — status '${CI_STATUS}', no conclusion yet"
+    elif [[ "$CI_CONCLUSION" != "success" ]]; then
+        CI_PROBLEM="CI concluded '${CI_CONCLUSION}'"
+    fi
+fi
+
+if [[ -n "$CI_PROBLEM" ]]; then
+    if (( ALLOW_RED_CI )); then
+        echo "\n  ⚠ --allow-red-ci — releasing past a failed CI gate" >&2
+        echo "      commit:  $RELEASE_SHA" >&2
+        echo "      reason:  $CI_PROBLEM" >&2
+        [[ -n "$CI_URL" ]] && echo "      run:     $CI_URL" >&2
+        ok "CI gate overridden"
+    else
+        echo "      commit:  $RELEASE_SHA" >&2
+        [[ -n "$CI_URL" ]] && echo "      run:     $CI_URL" >&2
+        fail "$CI_PROBLEM — refusing to release $TAG; re-run with --allow-red-ci to override"
+    fi
+else
+    ok "CI green for $RELEASE_SHA"
+    ok "$CI_URL"
 fi
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
