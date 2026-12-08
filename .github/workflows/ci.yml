@@ -81,3 +81,17 @@ jobs:
             -configuration Debug \
             -destination 'platform=macOS,arch=${{ matrix.arch }}' \
             test
+
+      - name: Clean installer
+        # tools/clean-install: its rules (which copies go, how the Dock is
+        # rewritten), checked without touching a disk or the Dock, and the
+        # installer itself compiled with this leg's toolchain, at the macOS 12
+        # it opens on. Its end-to-end run, test-installer.sh, needs the
+        # Developer ID identity and runs on the owner's Mac.
+        run: |
+          swiftc -parse-as-library -swift-version 5 -o "$RUNNER_TEMP/plan-tests" \
+            tools/clean-install/InstallPlan.swift tools/clean-install/Tests.swift
+          "$RUNNER_TEMP/plan-tests"
+          swiftc -parse-as-library -swift-version 5 \
+            -target ${{ matrix.arch }}-apple-macos12.0 -o "$RUNNER_TEMP/installer" \
+            tools/clean-install/InstallPlan.swift tools/clean-install/Installer.swift
