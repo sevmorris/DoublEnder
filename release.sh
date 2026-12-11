@@ -212,6 +212,11 @@ ok "Releasing from main"
 # published either. A stop here is an ordinary `fail`. This script's EXIT trap
 # puts no edit back, so each check runs before its step's first edit, never
 # between the edits and the commit.
+#
+# Each commit also names its files (`git commit -m … -- <paths>`) and stages
+# nothing first. A bare `git commit` takes the whole index, so a change someone
+# else had staged in the meantime would have gone out inside a release commit
+# and on to main. Named paths leave it staged, and still theirs.
 RELEASE_START=$(git rev-parse HEAD)
 RELEASE_HEAD=$RELEASE_START   # the last commit this script made, until then the start
 RELEASE_COMMITS=0             # how many commits this script has made
@@ -535,10 +540,10 @@ if grep -E "DoublEnder-v[0-9]+\.[0-9]+\.[0-9]+[a-z]*\.dmg" \
 fi
 
 xcodegen generate --quiet
-git add project.yml README.md docs/index.html docs/THEORY_OF_OPERATION.md \
-    DoublEnder.xcodeproj/project.pbxproj
-if ! git diff --cached --quiet; then
-    git commit -m "Bump version to $VERSION"
+VERSION_FILES=(project.yml README.md docs/index.html docs/THEORY_OF_OPERATION.md
+    DoublEnder.xcodeproj/project.pbxproj)
+if [[ -n "$(git status --porcelain -- "${VERSION_FILES[@]}")" ]]; then
+    git commit -m "Bump version to $VERSION" -- "${VERSION_FILES[@]}"
     record_release_commit
     ok "Committed version bump for $VERSION"
 else
@@ -553,8 +558,7 @@ NEXT_BUILD=$((BUILD_NUM + 1))
 sed -i '' "s/CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"/CURRENT_PROJECT_VERSION: \"${NEXT_BUILD}\"/" \
     "$PROJECT_DIR/project.yml"
 xcodegen generate --quiet
-git add project.yml DoublEnder.xcodeproj/project.pbxproj
-git commit -m "Bump build number to ${NEXT_BUILD}"
+git commit -m "Bump build number to ${NEXT_BUILD}" -- project.yml DoublEnder.xcodeproj/project.pbxproj
 record_release_commit
 ok "Build number ${BUILD_NUM} → ${NEXT_BUILD} (committed)"
 
