@@ -173,8 +173,8 @@ fi
 ok "Working tree clean"
 
 # Resolve the tracked remote/branch. Fall back to `origin` + current branch
-# when no upstream is configured; `-u` sets it on first push so subsequent
-# runs resolve cleanly.
+# when no upstream is configured; the push step sets it on the first release,
+# so subsequent runs resolve cleanly.
 if UPSTREAM=$(git rev-parse --abbrev-ref '@{upstream}' 2>/dev/null); then
     REMOTE="${UPSTREAM%%/*}"
     BRANCH="${UPSTREAM#*/}"
@@ -194,6 +194,65 @@ if [[ "$CURRENT_BRANCH" != "main" || "$BRANCH" != "main" ]]; then
     fail "Releases are cut from main only — HEAD is on '${CURRENT_BRANCH:-a detached HEAD}' and would push to $REMOTE/$BRANCH. Switch to main and re-run"
 fi
 ok "Releasing from main"
+
+# ── HEAD guard ────────────────────────────────────────────────────────────────
+# The check above asks about the branch once, and nothing below used to ask
+# again: the release's commits went onto whatever was checked out when they ran,
+# and the push sent that HEAD to $BRANCH. On 2026-12-10, while ClipHack 1.34.6
+# was notarizing, another session ran `git switch -c` in the same clone. The
+# release commits went onto the new branch, and its HEAD was pushed to main with
+# the tag. That branch had no commits of its own, so main got exactly the two
+# release commits; had it carried any work, the work would have gone to main.
+#
+# So the starting commit is recorded here, and assert_head_unmoved runs before
+# the version bump, before each commit this script makes, and before the tag and
+# push. It stops unless HEAD is still on $BRANCH, at the starting commit plus the
+# commits this script made and nothing else. The tag and the push then name that
+# commit by its SHA rather than HEAD, so a change after the last check cannot be
+# published either. A stop here is an ordinary `fail`. This script's EXIT trap
+# puts no edit back, so each check runs before its step's first edit, never
+# between the edits and the commit.
+#
+# Each commit also names its files (`git commit -m … -- <paths>`) and stages
+# nothing first. A bare `git commit` takes the whole index, so a change someone
+# else had staged in the meantime would have gone out inside a release commit
+# and on to main. Named paths leave it staged, and still theirs.
+RELEASE_START=$(git rev-parse HEAD)
+RELEASE_HEAD=$RELEASE_START   # the last commit this script made, until then the start
+RELEASE_COMMITS=0             # how many commits this script has made
+assert_head_unmoved() {
+    local on head count base on_name moved
+    on=$(git symbolic-ref --quiet HEAD 2>/dev/null) || on=""
+    head=$(git rev-parse --verify --quiet HEAD 2>/dev/null) || head=""
+    count=$(git rev-list --count "${RELEASE_START}..HEAD" 2>/dev/null) || count=""
+    base=$(git rev-parse --verify --quiet "HEAD~${RELEASE_COMMITS}" 2>/dev/null) || base=""
+    on_name="branch ${on#refs/heads/}"
+    [[ -n "$on" ]] || on_name="a detached HEAD"
+    if [[ "$on" != "refs/heads/$BRANCH" ]]; then
+        moved="HEAD left $BRANCH: it is on $on_name now"
+    elif [[ "$head" == "$RELEASE_HEAD" && "$count" == "$RELEASE_COMMITS" && "$base" == "$RELEASE_START" ]]; then
+        return 0
+    elif ! git merge-base --is-ancestor "$RELEASE_START" HEAD 2>/dev/null; then
+        moved="$BRANCH was reset or rewritten: it no longer contains the commit this release started from"
+    elif (( ${count:-0} > RELEASE_COMMITS )); then
+        moved="$BRANCH gained $(( ${count:-0} - RELEASE_COMMITS )) commit(s) this release did not make"
+    else
+        moved="$BRANCH was rewritten: it is not at the last commit this release made"
+    fi
+    echo "      started at:  $RELEASE_START on $BRANCH" >&2
+    echo "      expected:    $RELEASE_HEAD, after $RELEASE_COMMITS commit(s) of this release's own" >&2
+    echo "      found:       ${head:-no commit} on $on_name" >&2
+    if (( RELEASE_COMMITS )); then
+        echo "      This release's own commits, up to ${RELEASE_HEAD[1,12]}, are local and unpushed; drop them before re-running." >&2
+    fi
+    fail "$moved, so this release will not $1. Something else is using this clone; nothing has been pushed. Re-run once the clone is settled"
+}
+# Run straight after each commit this script makes, so the next check expects it.
+record_release_commit() {
+    RELEASE_COMMITS=$(( RELEASE_COMMITS + 1 ))
+    RELEASE_HEAD=$(git rev-parse HEAD)
+}
+ok "Starting from $RELEASE_START"
 
 # The remote's tags are the record, not this clone's. A clone that has not seen
 # a release — made on another Mac, or one whose tag push failed — passes a
@@ -434,6 +493,12 @@ fi
 
 # ── Version bump ──────────────────────────────────────────────────────────────
 step "Bumping version to $VERSION"
+# The last moment a moved HEAD costs nothing: what is built below is what CI and
+# the tests saw. It is also the check before this step's commit, and comes
+# before the first edit rather than between the edits and the commit because
+# this script's EXIT trap puts no edit back: a stop there would strand the
+# bump. The HEAD guard in preflight says why it is here at all.
+assert_head_unmoved "bump and commit the version"
 CURRENT=$(awk -F'"' '/^[[:space:]]+MARKETING_VERSION:/ {print $2; exit}' "$PROJECT_DIR/project.yml")
 if [[ -z "$CURRENT" ]]; then
     fail "Could not read MARKETING_VERSION from project.yml"
@@ -475,23 +540,26 @@ if grep -E "DoublEnder-v[0-9]+\.[0-9]+\.[0-9]+[a-z]*\.dmg" \
 fi
 
 xcodegen generate --quiet
-git add project.yml README.md docs/index.html docs/THEORY_OF_OPERATION.md \
-    DoublEnder.xcodeproj/project.pbxproj
-if ! git diff --cached --quiet; then
-    git commit -m "Bump version to $VERSION"
+VERSION_FILES=(project.yml README.md docs/index.html docs/THEORY_OF_OPERATION.md
+    DoublEnder.xcodeproj/project.pbxproj)
+if [[ -n "$(git status --porcelain -- "${VERSION_FILES[@]}")" ]]; then
+    git commit -m "Bump version to $VERSION" -- "${VERSION_FILES[@]}"
+    record_release_commit
     ok "Committed version bump for $VERSION"
 else
     ok "Version files already current"
 fi
 
 step "Bumping build number"
+# Before the edit, for the reason given at the version bump above.
+assert_head_unmoved "bump and commit the build number"
 BUILD_NUM=$(awk -F'"' '/CURRENT_PROJECT_VERSION:/ {print $2; exit}' "$PROJECT_DIR/project.yml")
 NEXT_BUILD=$((BUILD_NUM + 1))
 sed -i '' "s/CURRENT_PROJECT_VERSION: \"${BUILD_NUM}\"/CURRENT_PROJECT_VERSION: \"${NEXT_BUILD}\"/" \
     "$PROJECT_DIR/project.yml"
 xcodegen generate --quiet
-git add project.yml DoublEnder.xcodeproj/project.pbxproj
-git commit -m "Bump build number to ${NEXT_BUILD}"
+git commit -m "Bump build number to ${NEXT_BUILD}" -- project.yml DoublEnder.xcodeproj/project.pbxproj
+record_release_commit
 ok "Build number ${BUILD_NUM} → ${NEXT_BUILD} (committed)"
 
 # ── Build ─────────────────────────────────────────────────────────────────────
@@ -642,14 +710,24 @@ ok "DMG contains $DMG_VERSION, with its installer window layout"
 
 # ── Tag and push ──────────────────────────────────────────────────────────────
 step "Tagging and pushing"
-git tag "$TAG"
+# The tag and the push name the commit the HEAD guard has just vouched for, not
+# HEAD, which anything else in this clone can move (see the guard in preflight).
+# The braces matter: zsh reads "$RELEASE_HEAD:r…" as the :r modifier.
+assert_head_unmoved "tag and push $TAG"
+git tag "$TAG" "$RELEASE_HEAD"
 # REMOTE and BRANCH were resolved in preflight. One atomic push: the branch and
 # the tag land together or not at all. As two pushes, a refused tag left the
 # release commit on the branch with nothing tagging it. On failure nothing has
 # been published, so the tag made just above is removed and a re-run starts clean.
-if ! git push --atomic -u "$REMOTE" "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"; then
+if ! git push --atomic "$REMOTE" "${RELEASE_HEAD}:refs/heads/$BRANCH" "refs/tags/$TAG"; then
     git tag -d "$TAG" >/dev/null
     fail "Push to $REMOTE failed and nothing was published — the local $TAG tag has been removed"
+fi
+# `push -u` sets no upstream when the source is a SHA, so a clone that had none
+# (the fallback in preflight) gets it here, and later runs resolve it as before.
+if [[ -z "${UPSTREAM:-}" ]]; then
+    git branch --quiet --set-upstream-to="$REMOTE/$BRANCH" "$BRANCH" \
+        || warn "Could not set $BRANCH to track $REMOTE/$BRANCH — set it with: git branch -u $REMOTE/$BRANCH $BRANCH"
 fi
 ok "Pushed $TAG to $REMOTE/$BRANCH"
 
