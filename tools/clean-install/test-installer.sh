@@ -12,11 +12,14 @@
 # which the installer asks for old disk images, leaves /tmp out; it is deleted
 # at the end, with the test copies taken out of Launch Services.
 #
-# Three runs:
+# Four runs, the first three without the installer's window:
 #   A. The old copy is running and refuses to quit: nothing may be removed.
 #   B. It quits: the new copy replaces the one in Applications, and the other
 #      copies, the old disk images, the update state and the Dock are cleaned.
 #   C. Again, at once: installs over itself and leaves the Dock alone.
+#   D. As it's opened from the zip, window and all, with nobody at the Mac: it
+#      starts by itself, waits for a copy that won't quit, carries on when that
+#      has, and closes.
 #
 # Needs the Developer ID identity (the installer checks the app it installs is
 # signed by it), and runs make-clean-installer.sh --no-notarize. No network
@@ -33,6 +36,7 @@ LEGACY_NAME="DE Clean Install Test Old"
 LEGACY_ID="io.github.sevmorris.DECleanInstallTestOld"
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 INSTALLER_DMG="$PROJECT_DIR/build/clean-install/Install $NAME.dmg"
+INSTALLER_ZIP="$PROJECT_DIR/build/clean-install/Install $NAME.zip"
 
 pass=0
 failed=0
@@ -61,6 +65,7 @@ unregister() {
 }
 cleanup() {
     pkill -f "$NAME.app/Contents/MacOS/" 2>/dev/null || true
+    pkill -f "^$ROOT/Unzipped/" 2>/dev/null || true
     unregister "/Volumes/DECleanInstallTest Mounted/$NAME.app" "/Volumes/Install $NAME/Install $NAME.app"
     for volume in "/Volumes/DECleanInstallTest Mounted" "/Volumes/Install $NAME"; do
         [[ -d "$volume" ]] && hdiutil detach "$volume" -force -quiet 2>/dev/null || true
@@ -69,7 +74,7 @@ cleanup() {
         unregister "$app"
     done
     rm -rf -- "$ROOT" "$WORK"
-    rm -f -- "$INSTALLER_DMG"
+    rm -f -- "$INSTALLER_DMG" "$INSTALLER_ZIP"
 }
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -130,10 +135,12 @@ step "Building the installer around it"
 "$SCRIPT_DIR/make-clean-installer.sh" --no-notarize "$WORK/new/$NAME.app" >"$WORK/make.log" 2>&1 \
     || { cat "$WORK/make.log"; die "make-clean-installer.sh failed"; }
 print "  $INSTALLER_DMG"
+print "  $INSTALLER_ZIP"
 
 # ── A Mac in a mess ───────────────────────────────────────────────────────────
 plant() {
     step "Planting old copies in ${ROOT/#$HOME/~}"
+    rm -rf "$ROOT/Applications" "$ROOT/Elsewhere" "$ROOT/Downloads" "$ROOT/Application Support" "$ROOT/Trash"
     mkdir -p "$ROOT/Applications" "$ROOT/Elsewhere" "$ROOT/Downloads" "$ROOT/Application Support/$ID"
     make_app "$ROOT/Applications" "$NAME" "$ID" 1.0.0 -
     make_app "$ROOT/Elsewhere" "$NAME" "$ID" 1.0.0 -
@@ -269,6 +276,39 @@ check "Applications still has the new version" \
     test "$(defaults read "$installed/Contents/Info.plist" CFBundleShortVersionString)" = 9.9.9
 check "the Dock is left alone" grep -q "Dock changed: false" "$WORK/run.log"
 check "the copy it replaced, itself, is in the Trash" test -d "$ROOT/Trash/3 $NAME.app"
+
+# ── D ─────────────────────────────────────────────────────────────────────────
+plant
+step "D. Opened from the zip, with nobody to click"
+mkdir -p "$ROOT/Unzipped"
+ditto -x -k "$INSTALLER_ZIP" "$ROOT/Unzipped"
+touch "$ROOT/refuse-quit"
+rm -f "$ROOT/installer.log"
+DE_INSTALLER_TEST_ROOT="$ROOT" "$ROOT/Unzipped/Install $NAME.app/Contents/MacOS/Installer" >"$WORK/window.log" 2>&1 &
+installer=$!
+# wait_for <seconds> <command…>
+wait_for() {
+    local n=$(($1 * 5)); shift
+    until "$@" >/dev/null 2>&1; do n=$((n - 1)); (( n > 0 )) || return 1; sleep 0.2; done
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+check "it starts by itself and asks the open copy to quit" wait_for 60 grep -q "Asking .* to quit" "$ROOT/installer.log"
+check "it stops when that copy stays open" wait_for 60 grep -q "Still open after" "$ROOT/installer.log"
+sleep 3
+check "it goes on waiting" kill -0 "$installer"
+check "with nothing changed" \
+    test "$(defaults read "$installed/Contents/Info.plist" CFBundleShortVersionString)" = 1.0.0 -a ! -e "$ROOT/Trash"
+rm -f "$ROOT/refuse-quit"
+pkill -f "DECleanInstallTest Mounted/$NAME.app"
+check "once it has quit, the installer finishes and closes by itself" wait_for 90 gone "$installer"
+code=0; wait "$installer" || code=$?
+check "without an error (exit 0, got $code)" test "$code" -eq 0
+check "Applications has the new version" \
+    test "$(defaults read "$installed/Contents/Info.plist" CFBundleShortVersionString)" = 9.9.9
+check "the old copies and the old disk image are in the Trash" \
+    test -d "$ROOT/Trash/$NAME.app" -a -d "$ROOT/Trash/$LEGACY_NAME.app" -a -f "$ROOT/Trash/DECleanInstallTest-v1.dmg"
+check "the Dock opens the new copy" test "$(dock_value second)" = "file://${${installed// /%20}}/"
+sed 's/^/    | /' "$ROOT/installer.log"
 
 print "\n$pass passed, $failed failed"
 (( failed == 0 ))

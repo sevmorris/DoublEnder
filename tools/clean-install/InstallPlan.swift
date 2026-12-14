@@ -208,30 +208,27 @@ enum InstallPlan {
             && !excluded.contains { lower.contains($0.lowercased()) }
     }
 
+    /// Which old disk images go to the Trash, and which stay. macOS asks the
+    /// user before an app may touch Downloads or the Desktop, and an old disk
+    /// image alone isn't worth a question: it goes only from a folder macOS
+    /// asks about anyway, for an old copy of the app in it, or never asks about.
+    static func diskImages(_ images: [String], removing copies: [String],
+                           protectedFolders: [String]) -> (going: [String], left: [String]) {
+        var (going, left) = ([String](), [String]())
+        for image in images {
+            let folder = protectedFolders.first { isInside(normalized(image), normalized($0)) }
+            let asked = folder.map { folder in copies.contains { isInside(normalized($0), normalized(folder)) } }
+            if asked ?? true { going.append(image) } else { left.append(image) }
+        }
+        return (going, left)
+    }
+
     // MARK: - Where it goes
 
     /// /Applications when this account can write there, else ~/Applications.
     static func destinationFolder(systemApplications: String, userApplications: String,
                                   systemWritable: Bool) -> String {
         systemWritable ? systemApplications : userApplications
-    }
-
-    /// Words for where a copy is, for the list on screen: "in Applications",
-    /// "in Downloads", "on the disk image “DoublEnder Cloud”".
-    static func placeDescription(of path: String, home: String, disposition: Disposition) -> String {
-        if case .eject(let volume) = disposition {
-            return "on the disk image \u{201C}\((volume as NSString).lastPathComponent)\u{201D}"
-        }
-        let folder = (normalized(path) as NSString).deletingLastPathComponent
-        let home = normalized(home)
-        if folder == "/Applications" { return "in Applications" }
-        if folder == home + "/Applications" { return "in your Applications folder" }
-        if folder == home { return "in your home folder" }
-        if isInside(folder, home) {
-            let relative = String(folder.dropFirst(home.count + 1))
-            return "in \(relative)"
-        }
-        return "in \(folder)"
     }
 
     // MARK: - The Dock
