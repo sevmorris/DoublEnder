@@ -3,17 +3,20 @@ import CoreServices
 import Security
 import SwiftUI
 
-// A one-button installer for a Mac whose copy of the app is too old, or too
-// scattered, to update itself. It is opened from its own disk image, and:
+// An installer with nothing to click, for a Mac whose copy of the app is too
+// old, or too scattered, to update itself. It comes zipped, which Safari
+// unpacks by itself, or on a disk image. Opening it is the go-ahead: it starts
+// at once, opens the app when it's done, and closes. It:
 //
 //   1. Finds every copy of the app on the Mac (Launch Services, Spotlight, the
 //      Applications folders, and whatever copy is running), and the app's old
 //      disk images in Downloads and on the Desktop.
-//   2. On Install: sets the app's defaults the config names, quits the running
+//   2. Sets the app's defaults the config names, quits the running
 //      copy (politely, so a recording is stopped and saved by the app itself),
 //      unpacks the new copy beside the Applications folder, checks it is a
 //      signed release at the expected version, and exchanges it in one step
-//      with any copy already there.
+//      with any copy already there. A copy that stays open (it asks first, when
+//      it's recording) is waited for, not forced.
 //   3. Only then moves the old copies, the old disk images and the app's
 //      update state to the Trash, ejects any old disk image still mounted,
 //      points the Dock at the new copy, and opens it.
@@ -76,7 +79,7 @@ struct Places {
     }
 
     /// Folders macOS asks the user about before an app may read them. Nothing
-    /// in them is touched until Install is clicked.
+    /// in them is touched until the new copy is in place.
     var protectedFolders: [String] {
         ["Desktop", "Documents", "Downloads"].map { home + "/" + $0 }
     }
@@ -98,27 +101,13 @@ struct FoundCopy: Identifiable, Equatable {
 struct Survey {
     var copies: [FoundCopy]
     var diskImages: [String]
+    /// Old disk images left where they are, because reaching them would have
+    /// macOS ask the user about a folder nothing else needs.
+    var diskImagesLeft: [String]
     var running: [NSRunningApplication]
     var destination: String
     var ownVolume: String?
     var ownImageFile: String?
-
-    /// Copies the install removes or replaces, for the list on screen: the
-    /// one in Applications first, then the rest, then disk images to eject.
-    var removable: [FoundCopy] {
-        let rank: (FoundCopy) -> Int? = {
-            switch $0.disposition {
-            case .replace: return 0
-            case .trash: return 1
-            case .eject: return 2
-            case .skip: return nil
-            }
-        }
-        return copies.compactMap { copy in rank(copy).map { (copy, $0) } }
-            .enumerated()
-            .sorted { ($0.element.1, $0.offset) < ($1.element.1, $1.offset) }
-            .map { $0.element.0 }
-    }
 }
 
 final class Engine: @unchecked Sendable {
@@ -145,6 +134,10 @@ final class Engine: @unchecked Sendable {
 
     // MARK: Survey
 
+    func runningCopies() -> [NSRunningApplication] {
+        config.allBundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+    }
+
     func survey() -> Survey {
         let destination = destinationFolder + "/\(config.appName).app"
         let images = mountedImages()
@@ -152,7 +145,7 @@ final class Engine: @unchecked Sendable {
         let startupLinks = self.startupLinks()
         let context = InstallPlan.Context(ownBundle: ownBundle.path, ownVolume: ownVolume, destination: destination)
 
-        let running = config.allBundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
+        let running = runningCopies()
         var paths: [String] = []
         for app in running {
             if let url = app.bundleURL { paths.append(originalPath(of: url.path)) }
@@ -175,7 +168,7 @@ final class Engine: @unchecked Sendable {
             // folder, which goes to the Trash whole.
             if supportFolders.contains(where: { InstallPlan.isInside(path, $0) }) { continue }
             // Stale entries in Launch Services are left out where looking costs
-            // nothing; in a protected folder the look waits for Install.
+            // nothing; in a protected folder the look waits for the clean-up.
             if !places.isProtected(path) && !FileManager.default.fileExists(atPath: path) { continue }
             let (volume, readOnly) = volumeFacts(of: path)
             let isImage = volume.flatMap { images[$0] }.map(InstallPlan.isAppDiskImageFile) ?? false
@@ -198,7 +191,10 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        return Survey(copies: copies, diskImages: InstallPlan.unique(oldImages), running: running,
+        let going = copies.filter { $0.disposition == .trash }.map(\.path)
+        let (imagesGoing, imagesLeft) = InstallPlan.diskImages(InstallPlan.unique(oldImages), removing: going,
+                                                     protectedFolders: places.protectedFolders)
+        return Survey(copies: copies, diskImages: imagesGoing, diskImagesLeft: imagesLeft, running: running,
                       destination: destination, ownVolume: ownVolume, ownImageFile: ownImageFile)
     }
 
@@ -307,15 +303,14 @@ final class Engine: @unchecked Sendable {
         case done(Outcome)
     }
 
-    /// Everything Install does, in order. Nothing old is removed until the new
+    /// The whole install, in order. Nothing old is removed until the new
     /// copy is in place.
     func install(_ survey: Survey, progress: (String) -> Void) -> Result {
         let display = Words.version(config.version)
         note("Install \(config.appName) \(config.version) from \(ownBundle.path)")
         writeDefaults()
         // The running copies again, now: one may have opened since the look.
-        let running = config.allBundleIDs.flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
-        guard quitRunning(running) else { return .stillOpen }
+        guard quitRunning(runningCopies()) else { return .stillOpen }
         progress("Installing \(config.appName) \(display)…")
         let placed: (staging: URL, replaced: URL?)
         do {
@@ -499,6 +494,9 @@ final class Engine: @unchecked Sendable {
                 outcome.notRemoved.append(image)
             }
         }
+        if !survey.diskImagesLeft.isEmpty {
+            note("Left, to save a question about the folder: \(survey.diskImagesLeft.joined(separator: ", "))")
+        }
         // The update state: a version an old copy rolled back from, failures,
         // a probation, and the previous version kept for going back.
         for id in config.allBundleIDs {
@@ -673,19 +671,6 @@ enum Words {
         String(version.prefix { $0.isNumber || $0 == "." })
     }
 
-    static func copyLine(_ copy: FoundCopy, appName: String, home: String) -> String {
-        let name = ((copy.path as NSString).lastPathComponent as NSString).deletingPathExtension
-        let version = copy.version.map { " " + Words.version($0) } ?? ""
-        return "\(name)\(version), \(InstallPlan.placeDescription(of: copy.path, home: home, disposition: copy.disposition))"
-    }
-
-    static func imageLine(_ path: String, home: String) -> String {
-        let folder = (path as NSString).deletingLastPathComponent
-        let place = folder == home + "/Downloads" ? "Downloads" : folder == home + "/Desktop" ? "Desktop"
-            : (folder as NSString).lastPathComponent
-        return "\((path as NSString).lastPathComponent), in \(place)"
-    }
-
     static func placeName(_ path: String, home: String) -> String {
         let folder = (path as NSString).deletingLastPathComponent
         return folder == home + "/Applications" ? "your Applications folder" : "the Applications folder"
@@ -700,7 +685,6 @@ final class Model: ObservableObject {
         case looking
         case tooOld(String)
         case alreadyNewer(String)
-        case ready
         case working(String)
         case stillOpen
         case done(Engine.Outcome)
@@ -736,11 +720,16 @@ final class Model: ObservableObject {
             DispatchQueue.main.async {
                 self.survey = survey
                 if let installed, InstallPlan.isNewer(installed, than: engine.config.version) {
-                    self.phase = .alreadyNewer("\(engine.config.appName) \(Words.version(installed)) is already in "
-                        + "the Applications folder, which is newer than this installer's "
-                        + "\(self.displayVersion). There's nothing to do.")
+                    // The installer stays in Downloads when it came zipped, so
+                    // it may be opened again long after: what's wanted then is
+                    // the app.
+                    self.phase = .alreadyNewer("\(engine.config.appName) \(Words.version(installed)) is already "
+                        + "installed, so it's opening now.")
+                    engine.note("Already newer: \(installed)")
+                    engine.open(survey.destination)
+                    self.closeSoon()
                 } else {
-                    self.phase = .ready
+                    self.install()
                 }
             }
         }
@@ -757,12 +746,34 @@ final class Model: ObservableObject {
             }
             DispatchQueue.main.async {
                 switch result {
-                case .stillOpen: self.phase = .stillOpen
+                case .stillOpen:
+                    self.phase = .stillOpen
+                    self.installOnceClosed()
                 case .failed(let message): self.phase = .failed(message)
-                case .done(let outcome): self.phase = .done(outcome)
+                case .done(let outcome):
+                    self.phase = .done(outcome)
+                    self.closeSoon()
                 }
             }
         }
+    }
+
+    /// Carries on by itself when the copy that stayed open has quit: its own
+    /// question about the recording is the only one to answer.
+    private func installOnceClosed() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            guard case .stillOpen = self.phase else { return }
+            if self.engine.runningCopies().isEmpty {
+                self.install()
+            } else {
+                self.installOnceClosed()
+            }
+        }
+    }
+
+    /// Leaves the last words up long enough to read, behind the app as it opens.
+    private func closeSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.finish() }
     }
 
     func finish() {
@@ -788,11 +799,14 @@ struct InstallerView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             content
-            HStack {
-                Spacer()
-                buttons
+            if let label = buttonLabel {
+                HStack {
+                    Spacer()
+                    Button(label) { NSApp.terminate(nil) }
+                        .keyboardShortcut(label == "Cancel" ? .cancelAction : .defaultAction)
+                }
+                .padding(.top, 4)
             }
-            .padding(.top, 4)
         }
         .padding(24)
         .frame(width: 500)
@@ -805,7 +819,7 @@ struct InstallerView: View {
         case .failed: return "\(model.config.appName) wasn't installed"
         case .tooOld: return "This Mac is too old for \(model.config.appName)"
         case .alreadyNewer: return "\(model.config.appName) is up to date"
-        default: return "Install \(model.config.appName) \(model.displayVersion)"
+        default: return "Installing \(model.config.appName)"
         }
     }
 
@@ -818,52 +832,20 @@ struct InstallerView: View {
             }
         case .tooOld(let message), .alreadyNewer(let message):
             Text(message).fixedSize(horizontal: false, vertical: true)
-        case .ready:
-            readyText
         case .working(let message):
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text(message)
             }
         case .stillOpen:
-            Text("\(model.config.appName) is still open. If it's recording, stop the recording and quit "
-                 + "\(model.config.appName), then click Try Again.")
+            Text("\(model.config.appName) is still open. If it's recording, stop the recording, then quit "
+                 + "\(model.config.appName). This carries on by itself.")
                 .fixedSize(horizontal: false, vertical: true)
         case .done(let outcome):
             doneText(outcome)
         case .failed(let message):
             Text("\(message)\n\nNothing was removed: your old copy is still there and works as before.")
                 .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    @ViewBuilder private var readyText: some View {
-        let name = model.config.appName
-        let survey = model.survey
-        let copies = survey?.removable ?? []
-        let images = survey?.diskImages ?? []
-        let home = model.engine.places.home
-        VStack(alignment: .leading, spacing: 10) {
-            if copies.isEmpty && images.isEmpty {
-                Text("This puts \(name) in \(Words.placeName(survey?.destination ?? "", home: home)) and in your Dock.")
-            } else {
-                Text("This puts the new \(name) in \(Words.placeName(survey?.destination ?? "", home: home)) and in your Dock, "
-                     + "and moves these old ones to the Trash:")
-                    .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(copies) { copy in
-                        Text("•  " + Words.copyLine(copy, appName: name, home: home))
-                    }
-                    ForEach(images, id: \.self) { image in
-                        Text("•  " + Words.imageLine(image, home: home))
-                    }
-                }
-                .padding(.leading, 6)
-            }
-            if !(survey?.running.isEmpty ?? true) {
-                Text("\(name) will close first.").foregroundStyle(.secondary)
-            }
-            Text("Your recordings and settings are kept.").foregroundStyle(.secondary)
         }
     }
 
@@ -874,42 +856,16 @@ struct InstallerView: View {
             Text("It's in \(Words.placeName(outcome.installedAt, home: home)) and in your Dock"
                  + (model.engine.places.opensApp ? ", and it's opening now." : "."))
                 .fixedSize(horizontal: false, vertical: true)
-            if !outcome.notRemoved.isEmpty {
-                Text("These couldn't be moved to the Trash. You can drag them there yourself:")
-                    .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(outcome.notRemoved, id: \.self) { path in
-                        Text("•  " + path.replacingOccurrences(of: home, with: "~"))
-                            .font(.system(size: 12))
-                            .textSelection(.enabled)
-                    }
-                }
-                .padding(.leading, 6)
-            }
             Text("From now on \(name) keeps itself up to date.").foregroundStyle(.secondary)
         }
     }
 
-    @ViewBuilder private var buttons: some View {
+    /// Only where it stopped: an install that goes through has no button.
+    private var buttonLabel: String? {
         switch model.phase {
-        case .looking, .working:
-            Button("Install") {}.disabled(true)
-        case .ready:
-            Button("Cancel") { NSApp.terminate(nil) }
-                .keyboardShortcut(.cancelAction)
-            Button("Install") { model.install() }
-                .keyboardShortcut(.defaultAction)
-        case .stillOpen:
-            Button("Cancel") { NSApp.terminate(nil) }
-                .keyboardShortcut(.cancelAction)
-            Button("Try Again") { model.install() }
-                .keyboardShortcut(.defaultAction)
-        case .done:
-            Button("Done") { model.finish() }
-                .keyboardShortcut(.defaultAction)
-        case .tooOld, .alreadyNewer, .failed:
-            Button("Close") { NSApp.terminate(nil) }
-                .keyboardShortcut(.defaultAction)
+        case .looking, .working, .done, .alreadyNewer: return nil
+        case .stillOpen: return "Cancel"
+        case .tooOld, .failed: return "Close"
         }
     }
 }
@@ -983,7 +939,7 @@ func makeEngine() -> Engine? {
     return Engine(config: config, places: .current(), ownBundle: Bundle.main.bundleURL, teamID: team)
 }
 
-/// `--dry-run`: what Install would do, on stdout, touching nothing.
+/// `--dry-run`: what opening it would do, on stdout, touching nothing.
 func dryRun() -> Int32 {
     guard let engine = makeEngine() else {
         print("No installer config in Info.plist")
@@ -1004,6 +960,7 @@ func dryRun() -> Int32 {
         print("  \(copy.disposition)  \(copy.path)  \(copy.version ?? "?")")
     }
     print("Old disk images to the Trash: \(survey.diskImages)")
+    print("Old disk images left, to save a question: \(survey.diskImagesLeft)")
     print("Defaults to set: \(config.defaults)")
     let dock = engine.dockPlan(oldPaths: survey.copies.map(\.path), installedAt: survey.destination)
     print("Dock changes: \(dock.changed)")
@@ -1013,7 +970,7 @@ func dryRun() -> Int32 {
     return 0
 }
 
-/// `--install-now`: Install, without the window, for test-installer.sh. The
+/// `--install-now`: the install without the window, for test-installer.sh. The
 /// survey is printed first, then what was done.
 func installNow() -> Int32 {
     guard dryRun() == 0, let engine = makeEngine() else { return 2 }

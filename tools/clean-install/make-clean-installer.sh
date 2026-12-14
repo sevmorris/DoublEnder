@@ -1,16 +1,20 @@
 #!/usr/bin/env zsh
-# make-clean-installer.sh — Wrap a released DoublEnder in a one-button
-# installer that also clears out every older copy on the Mac it runs on.
+# make-clean-installer.sh — Wrap a released DoublEnder in an installer that
+# runs when it's opened, and clears out every older copy on the Mac it runs on.
 #
 # Usage:
 #   tools/clean-install/make-clean-installer.sh [--no-notarize] <app.dmg | App.app>
 #
 #   e.g. tools/clean-install/make-clean-installer.sh DoublEnder-Cloud.dmg
 #
-# Writes build/clean-install/Install <App>.dmg: a disk image holding one app,
-# "Install <App>", over art that says to double-click it. The installer holds
-# the released app, zipped, exactly as it was notarized. What it does on the
-# other Mac is described at the top of Installer.swift and in README.md here.
+# Writes the same installer, "Install <App>", two ways, in build/clean-install:
+#   Install <App>.zip  the one to send. Safari unpacks a zip by itself as it
+#                      downloads, so there is nothing to open but the installer.
+#   Install <App>.dmg  a disk image, over art that says to double-click it. No
+#                      browser opens one by itself: that's a step more.
+# The installer holds the released app, zipped, exactly as it was notarized.
+# What it does on the other Mac is described at the top of Installer.swift and
+# in README.md here.
 #
 # For someone whose copy is too old, or too scattered, to update itself. It is
 # not a release channel: release.sh's disk images stay as they are, since the
@@ -44,7 +48,7 @@ INPUT=""
 for arg in "$@"; do
     case "$arg" in
         --no-notarize) NOTARIZE=0 ;;
-        -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         -*) fail "Unknown option: $arg" ;;
         *) [[ -z "$INPUT" ]] || fail "One input only"; INPUT="$arg" ;;
     esac
@@ -261,10 +265,20 @@ if (( NOTARIZE )); then
     ok "Stapled"
 fi
 
+# ── The zip ───────────────────────────────────────────────────────────────────
+# From the stapled installer, so it opens offline too: a zip can't carry a
+# ticket of its own. No resource forks or extended attributes, which only
+# Apple's own unarchivers would put back.
+step "Packing the zip"
+mkdir -p "$OUT_DIR"
+ZIP="$OUT_DIR/$INSTALLER_NAME.zip"
+rm -f "$ZIP"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$BUNDLE" "$ZIP" || fail "Zipping the installer failed"
+ok "Packed $(du -sh "$ZIP" | cut -f1)"
+
 # ── The disk image ────────────────────────────────────────────────────────────
 step "Building the disk image"
 "$PY_BIN" -I "$SCRIPT_DIR/make-background.py" --out "$WORK/art" >/dev/null
-mkdir -p "$OUT_DIR"
 DMG="$OUT_DIR/$INSTALLER_NAME.dmg"
 rm -f "$DMG"
 PATH="/bin:/usr/bin:$PATH" "$PY_BIN" -m dmgbuild \
@@ -304,7 +318,22 @@ hdiutil detach "$MOUNT" -quiet
 MOUNT=""
 ok "One installer, its window, $( (( NOTARIZE )) && print -n 'notarized and accepted by Gatekeeper' || print -n 'signed (not notarized: this Mac only)')"
 
-print "\n✓ $DMG"
-print "  sha256 $(shasum -a 256 "$DMG" | cut -d' ' -f1)"
-print "\nWhat it would do on this Mac (it does nothing here unless opened):"
+step "Checking the zip"
+mkdir -p "$WORK/unzipped"
+ditto -x -k "$ZIP" "$WORK/unzipped" || fail "The zip does not unpack"
+in_zip=( "$WORK/unzipped"/*(ND) )
+(( ${#in_zip} == 1 )) && [[ "${in_zip[1]:t}" == "$INSTALLER_NAME.app" ]] \
+    || fail "The zip should hold $INSTALLER_NAME.app alone"
+codesign --verify --deep --strict "${in_zip[1]}" || fail "The installer in the zip does not verify"
+if (( NOTARIZE )); then
+    xcrun stapler validate "${in_zip[1]}" >/dev/null 2>&1 || fail "The installer in the zip is not stapled"
+    spctl --assess --type execute "${in_zip[1]}" 2>/dev/null || fail "Gatekeeper refuses the installer in the zip"
+fi
+ok "One installer, $( (( NOTARIZE )) && print -n 'notarized and accepted by Gatekeeper' || print -n 'signed (not notarized: this Mac only)')"
+
+for made in "$ZIP" "$DMG"; do
+    print "\n✓ $made"
+    print "  sha256 $(shasum -a 256 "$made" | cut -d' ' -f1)"
+done
+print "\nWhat it would do on this Mac (opening it here does it, with no question):"
 sed 's/^/  /' "$WORK/dry-run.txt"

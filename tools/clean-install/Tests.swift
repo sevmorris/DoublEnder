@@ -149,20 +149,34 @@ func test_diskImages() {
            "Local's words leave Cloud's image")
 }
 
-// MARK: Words for places
-
-func test_places() {
-    let home = "/Users/host"
-    func place(_ path: String, _ d: InstallPlan.Disposition = .trash) -> String {
-        InstallPlan.placeDescription(of: path, home: home, disposition: d)
+/// An old disk image is never the reason macOS asks about a folder.
+func test_diskImageQuestions() {
+    let protected = ["/Users/host/Desktop", "/Users/host/Documents", "/Users/host/Downloads"]
+    let download = "/Users/host/Downloads/DoublEnder-Cloud.dmg"
+    let desktop = "/Users/host/Desktop/DoublEnder-Cloud.dmg"
+    func plan(_ images: [String], _ copies: [String]) -> (going: [String], left: [String]) {
+        InstallPlan.diskImages(images, removing: copies, protectedFolders: protected)
     }
-    expectEqual(place("/Applications/DoublEnder Cloud.app"), "in Applications")
-    expectEqual(place("/Users/host/Applications/DoublEnder Cloud.app"), "in your Applications folder")
-    expectEqual(place("/Users/host/Downloads/DoublEnder Cloud.app"), "in Downloads")
-    expectEqual(place("/Users/host/Documents/Podcast/DoublEnder Cloud.app"), "in Documents/Podcast")
-    expectEqual(place("/Users/host/DoublEnder Cloud.app"), "in your home folder")
-    expectEqual(place("/Volumes/DoublEnder Cloud/DoublEnder Cloud.app", .eject(volume: "/Volumes/DoublEnder Cloud")),
-                "on the disk image \u{201C}DoublEnder Cloud\u{201D}")
+    expectEqual(plan([download], []).left, [download], "alone in Downloads, it stays")
+    expectEqual(plan([download], []).going, [], "and nothing goes")
+    expectEqual(plan([download], ["/Applications/DoublEnder Cloud.app"]).left, [download],
+                "an old copy elsewhere doesn't make Downloads worth asking about")
+    let both = plan([download, desktop], ["/Users/host/Downloads/DoublEnder Cloud.app"])
+    expectEqual(both.going, [download], "with an old copy in Downloads, its disk images go too")
+    expectEqual(both.left, [desktop], "but not the Desktop's, which would be a second question")
+    expectEqual(plan([download], ["/Users/host/Downloads/Old/DoublEnder Cloud.app"]).going, [download],
+                "a copy deeper in Downloads is the same question")
+    expectEqual(plan([download], ["/Users/host/Downloads2/DoublEnder Cloud.app"]).left, [download],
+                "a folder whose name only starts the same is another folder")
+    expectEqual(plan(["/Users/Shared/DoublEnder-Cloud.dmg"], []).going, ["/Users/Shared/DoublEnder-Cloud.dmg"],
+                "where macOS never asks, it goes")
+}
+
+// MARK: Where it goes
+
+func test_destination() {
+    expectEqual(InstallPlan.destinationFolder(systemApplications: "/Applications", userApplications: "/Users/h/Applications",
+                                              systemWritable: true), "/Applications")
     expectEqual(InstallPlan.destinationFolder(systemApplications: "/Applications", userApplications: "/Users/h/Applications",
                                               systemWritable: false), "/Users/h/Applications")
 }
@@ -244,7 +258,8 @@ enum PlanTests {
         test_versions()
         test_dispositions()
         test_diskImages()
-        test_places()
+        test_destination()
+        test_diskImageQuestions()
         test_dock()
         print("\(checks - failures)/\(checks) checks passed")
         exit(failures == 0 ? 0 : 1)
