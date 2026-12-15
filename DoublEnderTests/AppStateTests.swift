@@ -17,6 +17,22 @@ final class AppStateTests: XCTestCase {
         )
     }
 
+    func testCrashBackupGoesBelowItsThreshold() {
+        let threshold = DiskSpaceChecker.crashBackupDropFreeBytes
+        XCTAssertTrue(DiskSpaceChecker.shouldDropCrashBackup(freeBytes: threshold - 1))
+        XCTAssertFalse(DiskSpaceChecker.shouldDropCrashBackup(freeBytes: threshold))
+        // Unreadable space is the stop check's to handle, not this one's.
+        XCTAssertFalse(DiskSpaceChecker.shouldDropCrashBackup(freeBytes: nil))
+    }
+
+    func testCrashBackupGoesWellBeforeTheStop() {
+        // Room left for hours of AAC once it goes, whatever the format.
+        for format in [OutputFormat.aac, .wav] {
+            XCTAssertGreaterThan(DiskSpaceChecker.crashBackupDropFreeBytes,
+                                 4 * DiskSpaceChecker.minimumFreeBytes(for: format))
+        }
+    }
+
     func testRecordingBlockedWhenSpaceCannotBeQueried() {
         // Fail-closed contract: if the volume's free-space API returns nil
         // (e.g., the directory doesn't exist), recording is blocked rather
@@ -285,6 +301,9 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: false), "ok")
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: true, failed: false), "unavailable")
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: true), "failed")
+        // Deleted to make room: a write the deletion cut short is not a failure.
+        XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: false, dropped: true), "dropped")
+        XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: true, dropped: true), "dropped")
     }
 
     func testTakeInfoIsValidJSON() {

@@ -1007,10 +1007,12 @@ enum SessionDiagnostics {
 		return takeID
 	}
 
-	/// The crash backup: "ok", "unavailable" (the sidecar never opened) or
+	/// The crash backup: "ok", "unavailable" (the sidecar never opened),
+	/// "dropped" (deleted mid-take to make room on a nearly full disk) or
 	/// "failed" (a write to it failed mid-take).
-	static func crashBackupState(unavailable: Bool, failed: Bool) -> String {
+	static func crashBackupState(unavailable: Bool, failed: Bool, dropped: Bool = false) -> String {
 		if unavailable { return "unavailable" }
+		if dropped { return "dropped" }
 		return failed ? "failed" : "ok"
 	}
 

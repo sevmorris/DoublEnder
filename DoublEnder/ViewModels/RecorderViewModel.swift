@@ -415,7 +415,10 @@ class RecorderViewModel: ObservableObject {
         // Sidecar failure: only relevant once recording has started.
         if isCurrentlyRecording && audioEngine.sidecarUnavailable { return "No crash recovery" }
         // Sidecar write failure mid-take: backup was running but stopped.
-        if isCurrentlyRecording && audioEngine.sidecarFailedDuringRecording { return "Crash backup unavailable" }
+        // Not when the app deleted it itself to make room (`crashBackupDropped`).
+        if isCurrentlyRecording && audioEngine.sidecarFailedDuringRecording && !audioEngine.crashBackupDropped {
+            return "Crash backup unavailable"
+        }
         // Dropped frames: at least one buffer was discarded this take.
         if isCurrentlyRecording && audioEngine.droppedFrameWarning { return "Dropped frames — check disk" }
         #if GCS_ENABLED
@@ -1243,9 +1246,23 @@ class RecorderViewModel: ObservableObject {
     /// Stop the take when the Desktop volume drops below the minimum —
     /// finalize while the writer can still flush rather than failing mid-stream.
     /// The reason goes to the user with the take's confirmation.
+    ///
+    /// Before that, below `DiskSpaceChecker.crashBackupDropFreeBytes`, the
+    /// take gives up its crash backup, most of what it writes, and records on.
+    /// Nothing is shown for it.
     private func checkDiskSpaceDuringRecording() {
         guard isCurrentlyRecording else { return }
         logInterval()
+        if !audioEngine.crashBackupDropped,
+           DiskSpaceChecker.shouldDropCrashBackup(
+               freeBytes: DiskSpaceChecker.availableBytes(at: Self.recordingsDirectory)) {
+            DiagnosticLogger.shared.log("CRASH BACKUP // deleted to make room: disk nearly full, recording on without it",
+                                        level: .warn)
+            audioEngine.dropCrashBackup()
+            // The space it frees is counted at the next check, 5 s on, not
+            // taken for a full disk now.
+            return
+        }
         guard let reason = DiskSpaceChecker.recordingBlockedReason(
             for: Self.recordingsDirectory,
             format: outputFormat
@@ -1457,7 +1474,8 @@ class RecorderViewModel: ObservableObject {
         let takeDroppedFrames = audioEngine.droppedFrameWarning
         let takeCrashBackup = SessionDiagnostics.crashBackupState(
             unavailable: audioEngine.sidecarUnavailable,
-            failed: audioEngine.sidecarFailedDuringRecording
+            failed: audioEngine.sidecarFailedDuringRecording,
+            dropped: audioEngine.crashBackupDropped
         )
         let takeVoice = audioEngine.voiceStatus
 
@@ -1673,7 +1691,8 @@ class RecorderViewModel: ObservableObject {
                 "droppedFrames": audioEngine.droppedFrameWarning,
                 "crashBackup": SessionDiagnostics.crashBackupState(
                     unavailable: audioEngine.sidecarUnavailable,
-                    failed: audioEngine.sidecarFailedDuringRecording
+                    failed: audioEngine.sidecarFailedDuringRecording,
+                    dropped: audioEngine.crashBackupDropped
                 ),
             ]
             if audioEngine.voiceStatus.isWarning {

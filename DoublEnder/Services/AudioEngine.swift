@@ -136,6 +136,10 @@ class AudioEngine: NSObject, ObservableObject {
     /// recovery is no longer mirroring audio. Distinct from `sidecarUnavailable`
     /// (which fires when the sidecar can't be opened at record start).
     @Published var sidecarFailedDuringRecording: Bool = false
+    /// True once this take's crash backup was deleted to make room on a
+    /// nearly full disk (`dropCrashBackup`). Not a fault: nothing is shown
+    /// for it. Reset at record start.
+    @Published var crashBackupDropped: Bool = false
     /// Whether the current or last take has a voice in it. Reset in
     /// `startRecording` and kept after stop, so the VM can report how the take
     /// ended. Updated at most once a second.
@@ -1261,6 +1265,7 @@ class AudioEngine: NSObject, ObservableObject {
         firstBufferWatchdog?.cancel()
         firstBufferWatchdog = nil
         sidecarFailedDuringRecording = false
+        crashBackupDropped = false
         voiceStatus = VoiceDetector.Status()
         writerQueue.async {
             self.voiceDetector = VoiceDetector()
@@ -1292,6 +1297,32 @@ class AudioEngine: NSObject, ObservableObject {
             deadline: .now() + Self.firstBufferTimeoutSeconds,
             execute: fbWatchdog
         )
+    }
+
+    /// Delete the running take's crash backup and record on without it, to
+    /// make room on a nearly full disk (`DiskSpaceChecker.shouldDropCrashBackup`).
+    /// The take's own file is untouched. From here on a crash, or a file that
+    /// can't be finished, loses the take: there is nothing to recover it from.
+    /// Main thread.
+    func dropCrashBackup() {
+        guard isRecording, !crashBackupDropped else { return }
+        crashBackupDropped = true
+        logger.info("Disk nearly full: deleting the crash backup and recording on without it.")
+        // On writerQueue, so no delegate call still holds the sidecar when it
+        // goes: each takes it under writerLock and hands it its buffer before
+        // returning. A stop drains writerQueue first, so it finds it gone.
+        writerQueue.async {
+            self.writerLock.lock()
+            let sidecar = self.pcmSidecar
+            self.pcmSidecar = nil
+            self.writerLock.unlock()
+            guard let sidecar else { return }
+            // `discard` waits for the writes already queued to it; off
+            // writerQueue, so the take's own file never waits on that.
+            DispatchQueue.global(qos: .utility).async {
+                sidecar.discard()
+            }
+        }
     }
 
     /// True while a take is in progress — used by RecorderViewModel.reset()
