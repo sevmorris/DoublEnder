@@ -340,3 +340,34 @@ enum AutomaticUpload {
         InUseLock.isHeld(URL(fileURLWithPath: path))
     }
 }
+
+/// Cloud: what becomes of a take's Desktop copy once it has uploaded.
+///
+/// An upload is done only when Cloud Storage has finalized the object and its
+/// CRC32C matched the file's, on the server and here (`Uploader`), so the cloud
+/// holds the same bytes. The Desktop copy is then deleted outright, not moved
+/// to the Trash: copies that had already reached the producer piled up on a
+/// host's Desktop, and the Trash would go on holding the space. Up to 2.11.8
+/// every take stayed on the Desktop.
+///
+/// Only the Cloud build calls it. It compiles into both so the public tests
+/// hold it to its rules.
+enum UploadedTake {
+    /// Deletes the uploaded take at `url`. True when it is gone, whoever
+    /// removed it; false when it is still there (a permission refused, say),
+    /// and it stays as before.
+    static func deleteLocalCopy(at url: URL) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch {
+            return !FileManager.default.fileExists(atPath: url.path)
+        }
+    }
+
+    /// The upload confirmation's message.
+    static func confirmationMessage(success: Bool, keptLocally: Bool) -> String {
+        guard success else { return "Saved to Desktop. Upload failed." }
+        return keptLocally ? "Saved to Desktop and uploaded." : "Uploaded, and removed from this Mac."
+    }
+}

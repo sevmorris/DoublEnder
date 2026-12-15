@@ -2518,7 +2518,14 @@ class RecorderViewModel: ObservableObject {
 
                 // This take only: others may be waiting behind it.
                 uploads.change { $0.remove(fileURL) }
-                diag.log("UPLOAD DONE // \(fileURL.lastPathComponent) · attempt \(attempt + 1)", level: .event)
+                // Cloud Storage has the take, checked against its CRC32C, so the
+                // Desktop copy goes. Only now that it has left the list: a take
+                // still on the list with its file gone would be reported
+                // missing at the next launch.
+                let removedLocally = UploadedTake.deleteLocalCopy(at: fileURL)
+                diag.log("UPLOAD DONE // \(fileURL.lastPathComponent) · attempt \(attempt + 1) · "
+                         + (removedLocally ? "deleted from this Mac" : "could not delete it from this Mac"),
+                         level: removedLocally ? .event : .warn)
                 // From the run loop, not a main actor job: the confirmation is
                 // modal, and from a job it would hold the main queue for as
                 // long as it went unanswered (`MainRunLoop`).
@@ -2540,7 +2547,8 @@ class RecorderViewModel: ObservableObject {
                     ModalGate.afterDialogs {
                         UploadConfirmation.present(success: true,
                                                    fileName: fileURL.lastPathComponent,
-                                                   note: Self.uploadedNote(note, quitsAfter: quitting))
+                                                   note: Self.uploadedNote(note, quitsAfter: quitting),
+                                                   keptLocally: !removedLocally)
                         // The guest asked to quit, and the app stayed for this.
                         if quitting {
                             NSApp.terminate(nil)
