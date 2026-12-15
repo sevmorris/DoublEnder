@@ -18,6 +18,33 @@ import OSLog
 /// to mono the way AVAssetWriter mixes the main file (see
 /// `normalizedMonoFloatSamples`). Recovered WAVs are written as 32-bit float
 /// for the same reason.
+/// Which takes get a crash backup (`PCMSidecar`).
+///
+/// DoublEnder Cloud writes none for AAC. A Cloud take goes to the producer as
+/// soon as it is saved and is then deleted from the guest's Mac, so the
+/// backup, uncompressed and about six times the size of the AAC file, cost
+/// most of the disk space a take used, for a take that rarely needed it. The
+/// cost is that an AAC take in Cloud is lost entirely if the app crashes or the
+/// Mac loses power before it is finished, since an .m4a cannot be read until
+/// then. WAV, and every take in the public DoublEnder, still get one.
+///
+/// Compiled into both builds so the public tests hold it to its rules.
+enum CrashBackup {
+    /// True in the DoublEnder Cloud build.
+    static var isCloudBuild: Bool {
+        #if GCS_ENABLED
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether a take in `format` writes a crash backup.
+    static func isWritten(for format: OutputFormat, cloud: Bool = isCloudBuild) -> Bool {
+        !(cloud && format == .aac)
+    }
+}
+
 final class PCMSidecar {
     /// Extension appended to the main output path: `Recording.m4a.pcmrec`.
     static let pathExtension = "pcmrec"

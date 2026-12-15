@@ -304,6 +304,26 @@ final class SessionDiagnosticsTests: XCTestCase {
         // Deleted to make room: a write the deletion cut short is not a failure.
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: false, dropped: true), "dropped")
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: true, dropped: true), "dropped")
+        // None by design (AAC in Cloud): nothing to report, so nothing flagged.
+        XCTAssertNil(SessionDiagnostics.crashBackupState(unavailable: false, failed: false, off: true))
+    }
+
+    func testCrashBackupIsOffOnlyForAACInCloud() {
+        XCTAssertFalse(CrashBackup.isWritten(for: .aac, cloud: true))
+        XCTAssertTrue(CrashBackup.isWritten(for: .wav, cloud: true))
+        XCTAssertTrue(CrashBackup.isWritten(for: .aac, cloud: false))
+        XCTAssertTrue(CrashBackup.isWritten(for: .wav, cloud: false))
+    }
+
+    /// The dashboard flags any crashBackup but "ok", so a take with none by
+    /// design leaves the key out.
+    func testTakeInfoLeavesOutAnAbsentCrashBackup() {
+        let take = SessionDiagnostics.TakeInfo(
+            end: .saved, cause: "user", seconds: 42, droppedFrames: false,
+            interruptions: 0, crashBackup: nil, voice: VoiceDetector.Status(heard: true, secondsWithoutVoice: 0)
+        )
+        XCTAssertNil(take.json["crashBackup"])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(take.json))
     }
 
     func testTakeInfoIsValidJSON() {
@@ -315,6 +335,7 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(take.json["end"] as? String, "saved")
         XCTAssertEqual(take.json["voiceHeard"] as? Bool, true)
         XCTAssertNil(take.json["noVoiceSeconds"], "Sent only past the warning's threshold")
+        XCTAssertEqual(take.json["crashBackup"] as? String, "ok")
     }
 
     func testTakeInfoReportsAVoiceThatWentMissing() {

@@ -140,6 +140,10 @@ class AudioEngine: NSObject, ObservableObject {
     /// nearly full disk (`dropCrashBackup`). Not a fault: nothing is shown
     /// for it. Reset at record start.
     @Published var crashBackupDropped: Bool = false
+    /// True while this take writes no crash backup by design
+    /// (`CrashBackup.isWritten`): an AAC take in DoublEnder Cloud. Not a
+    /// fault, and nothing is shown for it. Set at record start.
+    @Published var crashBackupOff: Bool = false
     /// Whether the current or last take has a voice in it. Reset in
     /// `startRecording` and kept after stop, so the VM can report how the take
     /// ended. Updated at most once a second.
@@ -1234,13 +1238,19 @@ class AudioEngine: NSObject, ObservableObject {
 
         // Open the crash-recovery sidecar immediately so even a crash before
         // the first CMSampleBuffer leaves a recoverable artifact on disk.
-        let provisionalRate = provisionalSidecarSampleRate()
-        let sidecar = PCMSidecar(mainOutput: fileURL, sampleRate: provisionalRate, channels: 1)
+        // None for a take that goes without one (`CrashBackup`).
+        let writesCrashBackup = CrashBackup.isWritten(for: format)
+        let sidecar = writesCrashBackup
+            ? PCMSidecar(mainOutput: fileURL, sampleRate: provisionalSidecarSampleRate(), channels: 1)
+            : nil
         writerLock.lock()
         pcmSidecar = sidecar
         writerLock.unlock()
 
-        if sidecar == nil {
+        if !writesCrashBackup {
+            logger.info("No crash backup for this take: \(format.rawValue, privacy: .public) in DoublEnder Cloud.")
+            DispatchQueue.main.async { self.sidecarUnavailable = false }
+        } else if sidecar == nil {
             logger.warning("PCMSidecar init failed — this recording has no crash-recovery safety net.")
             DispatchQueue.main.async { self.sidecarUnavailable = true }
         } else {
@@ -1266,6 +1276,7 @@ class AudioEngine: NSObject, ObservableObject {
         firstBufferWatchdog = nil
         sidecarFailedDuringRecording = false
         crashBackupDropped = false
+        crashBackupOff = !writesCrashBackup
         voiceStatus = VoiceDetector.Status()
         writerQueue.async {
             self.voiceDetector = VoiceDetector()
@@ -1305,7 +1316,7 @@ class AudioEngine: NSObject, ObservableObject {
     /// can't be finished, loses the take: there is nothing to recover it from.
     /// Main thread.
     func dropCrashBackup() {
-        guard isRecording, !crashBackupDropped else { return }
+        guard isRecording, !crashBackupDropped, !crashBackupOff else { return }
         crashBackupDropped = true
         logger.info("Disk nearly full: deleting the crash backup and recording on without it.")
         // On writerQueue, so no delegate call still holds the sidecar when it

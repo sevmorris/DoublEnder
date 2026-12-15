@@ -1253,7 +1253,7 @@ class RecorderViewModel: ObservableObject {
     private func checkDiskSpaceDuringRecording() {
         guard isCurrentlyRecording else { return }
         logInterval()
-        if !audioEngine.crashBackupDropped,
+        if !audioEngine.crashBackupDropped, !audioEngine.crashBackupOff,
            DiskSpaceChecker.shouldDropCrashBackup(
                freeBytes: DiskSpaceChecker.availableBytes(at: Self.recordingsDirectory)) {
             DiagnosticLogger.shared.log("CRASH BACKUP // deleted to make room: disk nearly full, recording on without it",
@@ -1475,7 +1475,8 @@ class RecorderViewModel: ObservableObject {
         let takeCrashBackup = SessionDiagnostics.crashBackupState(
             unavailable: audioEngine.sidecarUnavailable,
             failed: audioEngine.sidecarFailedDuringRecording,
-            dropped: audioEngine.crashBackupDropped
+            dropped: audioEngine.crashBackupDropped,
+            off: audioEngine.crashBackupOff
         )
         let takeVoice = audioEngine.voiceStatus
 
@@ -1689,12 +1690,15 @@ class RecorderViewModel: ObservableObject {
                 "interrupted": audioEngine.sessionInterrupted,
                 "interruptions": audioEngine.interruptionsThisTake,
                 "droppedFrames": audioEngine.droppedFrameWarning,
-                "crashBackup": SessionDiagnostics.crashBackupState(
-                    unavailable: audioEngine.sidecarUnavailable,
-                    failed: audioEngine.sidecarFailedDuringRecording,
-                    dropped: audioEngine.crashBackupDropped
-                ),
             ]
+            // Left out for a take with no backup by design: the dashboard
+            // flags any value but "ok".
+            take["crashBackup"] = SessionDiagnostics.crashBackupState(
+                unavailable: audioEngine.sidecarUnavailable,
+                failed: audioEngine.sidecarFailedDuringRecording,
+                dropped: audioEngine.crashBackupDropped,
+                off: audioEngine.crashBackupOff
+            )
             if audioEngine.voiceStatus.isWarning {
                 take["noVoiceSeconds"] = audioEngine.voiceStatus.secondsWithoutVoice
             }
