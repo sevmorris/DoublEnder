@@ -947,8 +947,8 @@ enum SessionDiagnostics {
 		let seconds: Int
 		let droppedFrames: Bool
 		let interruptions: Int
-		/// `crashBackupState`; nil for a take with no backup by design.
-		let crashBackup: String?
+		/// `crashBackupState`.
+		let crashBackup: String
 		/// Whether a voice was heard, and how the take ended on that score.
 		let voice: VoiceDetector.Status
 		/// The take's levels, nil when nothing measured them.
@@ -958,9 +958,8 @@ enum SessionDiagnostics {
 			var json: [String: Any] = [
 				"end": end.rawValue, "cause": cause, "seconds": seconds,
 				"droppedFrames": droppedFrames, "interruptions": interruptions,
-				"voiceHeard": voice.heard,
+				"crashBackup": crashBackup, "voiceHeard": voice.heard,
 			]
-			if let crashBackup { json["crashBackup"] = crashBackup }
 			// Only past the warning's threshold, so the dashboard flags what the
 			// guest was warned about and nothing else.
 			if voice.isWarning { json["noVoiceSeconds"] = voice.secondsWithoutVoice }
@@ -1010,11 +1009,10 @@ enum SessionDiagnostics {
 
 	/// The crash backup: "ok", "unavailable" (the sidecar never opened),
 	/// "dropped" (deleted mid-take to make room on a nearly full disk) or
-	/// "failed" (a write to it failed mid-take). Nil when the take writes none
-	/// by design (`CrashBackup`), so the heartbeat leaves it out: the
-	/// dashboard flags any value but "ok".
-	static func crashBackupState(unavailable: Bool, failed: Bool, dropped: Bool = false, off: Bool = false) -> String? {
-		if off { return nil }
+	/// "failed" (a write to it failed mid-take). A take written in fragments
+	/// (`CrashBackup`) reads "ok", or "unavailable" when its marker could not
+	/// be made.
+	static func crashBackupState(unavailable: Bool, failed: Bool, dropped: Bool = false) -> String {
 		if unavailable { return "unavailable" }
 		if dropped { return "dropped" }
 		return failed ? "failed" : "ok"

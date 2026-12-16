@@ -47,12 +47,14 @@
 		809DB79FCD5ED22528EE9897 /* SystemDefaultInputTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F9AC4EBD5CB1396A994CBB0 /* SystemDefaultInputTests.swift */; };
 		890A8F8091CCEAC72C1579A2 /* VoiceDetectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E69CCADF7F9187ED21667CB /* VoiceDetectorTests.swift */; };
 		8A58509D4AC0C6637C9EBA7E /* VoiceDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC531598BB72125AD559CD09 /* VoiceDetector.swift */; };
+		8E4C1A071A585406774B4FFF /* TakeInProgress.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30C2C9007E283DF5FA819B6E /* TakeInProgress.swift */; };
 		8E601DF8702C2656E0AD1D93 /* Saira-Regular.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 64B154DFE5B1C481EA191493 /* Saira-Regular.ttf */; };
 		9120562CB7FC6981B5E319A1 /* InUseLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1F5429C439B5F47972A28A /* InUseLock.swift */; };
 		9658943210B6034655DE9255 /* PCMSidecar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EEC1AB8105037C3CEEE3E69 /* PCMSidecar.swift */; };
 		98D7CBA7118AD909811A08D7 /* VersionFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9216FA96B5C7A0B47FBF4AC2 /* VersionFormatting.swift */; };
 		A21E57FE038A49AA1CED77F8 /* LevelMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDBDEECEE5CD49E03BF1F022 /* LevelMeter.swift */; };
 		AD3FF4B25E11F63BC5B598A6 /* SelfUpdater.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8C84AEB11CCD4AF3ADE23FB /* SelfUpdater.swift */; };
+		B06D57247A92ADC22F1236A8 /* TakeInProgressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15D81AF3A1796E81E79B6E36 /* TakeInProgressTests.swift */; };
 		B1060DED39C353461D5B0A0E /* UpdateCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDAA6338C2BE441C3B2B29C7 /* UpdateCoordinator.swift */; };
 		B706DF4533BA8DA33345916B /* UpdateUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E3FB009474984FED155594A /* UpdateUI.swift */; };
 		BB66D98FB9F2F69F8A4F7672 /* RecoveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA8EDFBEFEA598B9419DACF4 /* RecoveryView.swift */; };
@@ -97,6 +99,7 @@
 		0243E9C55EC24FB37F2FC10D /* ServiceMonitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceMonitorView.swift; sourceTree = "<group>"; };
 		0431B29505AB8B9C41FFFFAA /* DiagnosticLoggerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticLoggerTests.swift; sourceTree = "<group>"; };
 		06752EA9DBBABCB91FEF26D3 /* DSEG7Classic-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "DSEG7Classic-Regular.ttf"; sourceTree = "<group>"; };
+		15D81AF3A1796E81E79B6E36 /* TakeInProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TakeInProgressTests.swift; sourceTree = "<group>"; };
 		180AFCEE6B660AE632E59EE7 /* FaceplateStateViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FaceplateStateViews.swift; sourceTree = "<group>"; };
 		1B8331841FA32B270066E651 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		1E3FB009474984FED155594A /* UpdateUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateUI.swift; sourceTree = "<group>"; };
@@ -104,6 +107,7 @@
 		22C9A57A92C703BA565C04FC /* AppActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppActivity.swift; sourceTree = "<group>"; };
 		24F205435D2498D70D023299 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		26F427670EB2DAF640994599 /* AudioEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioEngine.swift; sourceTree = "<group>"; };
+		30C2C9007E283DF5FA819B6E /* TakeInProgress.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TakeInProgress.swift; sourceTree = "<group>"; };
 		3992791273426B06C5A56DA1 /* DoublEnder.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DoublEnder.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C1B41B96C1A8B69CE37DA88 /* UpdateCommitTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCommitTests.swift; sourceTree = "<group>"; };
 		3F9AC4EBD5CB1396A994CBB0 /* SystemDefaultInputTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemDefaultInputTests.swift; sourceTree = "<group>"; };
@@ -220,6 +224,7 @@
 				C9F4779D2DA515B85F7C9E9D /* PendingUpload.swift */,
 				D8C84AEB11CCD4AF3ADE23FB /* SelfUpdater.swift */,
 				93F681091F6D4AD00C951A0C /* SessionHeartbeat.swift */,
+				30C2C9007E283DF5FA819B6E /* TakeInProgress.swift */,
 				F5462AB7FD00980A0FA8C65E /* UpdateChecker.swift */,
 				FD9C4BF5F6E5AFB9C8549247 /* UpdateCommit.swift */,
 				DDAA6338C2BE441C3B2B29C7 /* UpdateCoordinator.swift */,
@@ -266,6 +271,7 @@
 				8C944B62D33EC5671D4E7216 /* RecorderViewModelTests.swift */,
 				ADCD051A2435CFDB7317B01F /* SelfUpdaterTests.swift */,
 				3F9AC4EBD5CB1396A994CBB0 /* SystemDefaultInputTests.swift */,
+				15D81AF3A1796E81E79B6E36 /* TakeInProgressTests.swift */,
 				FE19173EF7ACBE323C182F1C /* UpdateCheckerTests.swift */,
 				3C1B41B96C1A8B69CE37DA88 /* UpdateCommitTests.swift */,
 				691D8DD7C6E61CE1248AB1E1 /* UpdateCoordinatorTests.swift */,
@@ -460,6 +466,7 @@
 				AD3FF4B25E11F63BC5B598A6 /* SelfUpdater.swift in Sources */,
 				5B626E4383D1A82B606F522D /* ServiceMonitorView.swift in Sources */,
 				0C4BD68B4A3F8388A4F873AF /* SessionHeartbeat.swift in Sources */,
+				8E4C1A071A585406774B4FFF /* TakeInProgress.swift in Sources */,
 				DE683368203B1791D5E8D132 /* UpdateChecker.swift in Sources */,
 				1098A5649F8D1096BF6A6579 /* UpdateCommit.swift in Sources */,
 				B1060DED39C353461D5B0A0E /* UpdateCoordinator.swift in Sources */,
@@ -495,6 +502,7 @@
 				D53EB0C4AE26C2D2ED5CAB19 /* RecorderViewModelTests.swift in Sources */,
 				50749AE176482F3DCD0BD51C /* SelfUpdaterTests.swift in Sources */,
 				809DB79FCD5ED22528EE9897 /* SystemDefaultInputTests.swift in Sources */,
+				B06D57247A92ADC22F1236A8 /* TakeInProgressTests.swift in Sources */,
 				79BCD36C024667FDFB7E14B9 /* UpdateCheckerTests.swift in Sources */,
 				DD813C6FD7AEA9DF34498ECA /* UpdateCommitTests.swift in Sources */,
 				D060CDC1B0B5AFCB111C784F /* UpdateCoordinatorTests.swift in Sources */,
