@@ -663,8 +663,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // convert and no dialog: one with audio joins the recovered takes, and
         // the Cloud build offers it for upload with the rest. A take another
         // copy of the app is still recording holds its marker and is skipped.
+        // Only the Cloud build writes them, and only it acts on them: the
+        // public DoublEnder on the same Desktop would delete a crashed Cloud
+        // take's marker and offer it nothing, and Cloud would then never find it.
         var recoveredInPlace: [URL] = []
-        for marker in TakeInProgress.markersLeftByEndedTakes(in: entries) {
+        let leftMarkers = CrashBackup.isCloudBuild ? TakeInProgress.markersLeftByEndedTakes(in: entries) : []
+        for marker in leftMarkers {
             guard let take = TakeInProgress.takeURL(forMarker: marker) else { continue }
             switch TakeInProgress.recovery(forTake: take) {
             case .recovered:

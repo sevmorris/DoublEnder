@@ -103,7 +103,13 @@ final class TakeInProgressTests: XCTestCase {
                                        formatDescriptionOut: &description)
         let frames = 4800
         for chunk in 0..<100 {
-            var samples = (0..<frames).map { Float(0.3 * sin(Double(chunk * frames + $0) * 2 * .pi * 440 / 48_000)) }
+            // Typed step by step: Xcode 26.3 gave up type-checking this as one expression.
+            let start: Int = chunk * frames
+            let step: Double = 2 * Double.pi * 440 / 48_000
+            var samples: [Float] = (0..<frames).map { (i: Int) -> Float in
+                let phase: Double = Double(start + i) * step
+                return Float(0.3 * sin(phase))
+            }
             var block: CMBlockBuffer?
             CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: frames * 4,
                                                blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
