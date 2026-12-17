@@ -417,14 +417,13 @@ enum NoVoiceAlert {
 #if GCS_ENABLED
 /// Upload-result confirmation for the DoublEnder Cloud build.
 enum UploadConfirmation {
-    /// `note` as for `RecordingSavedConfirmation`.
-    static func present(success: Bool, fileName: String, note: String? = nil) {
+    /// `note` as for `RecordingSavedConfirmation`. `keptLocally` is false when
+    /// a successful upload deleted the Desktop copy (`UploadedTake`).
+    static func present(success: Bool, fileName: String, note: String? = nil, keptLocally: Bool = true) {
         ThemedConfirmation.present(
             iconName: success ? "checkmark.icloud.fill" : "exclamationmark.icloud.fill",
             title: "DoublEnder Cloud",
-            message: success
-                ? "Saved to Desktop and uploaded."
-                : "Saved to Desktop. Upload failed.",
+            message: UploadedTake.confirmationMessage(success: success, keptLocally: keptLocally),
             fileName: fileName,
             note: note
         )

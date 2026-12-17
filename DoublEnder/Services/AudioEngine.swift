@@ -136,6 +136,14 @@ class AudioEngine: NSObject, ObservableObject {
     /// recovery is no longer mirroring audio. Distinct from `sidecarUnavailable`
     /// (which fires when the sidecar can't be opened at record start).
     @Published var sidecarFailedDuringRecording: Bool = false
+    /// True once this take's crash backup was deleted to make room on a
+    /// nearly full disk (`dropCrashBackup`). Not a fault: nothing is shown
+    /// for it. Reset at record start.
+    @Published var crashBackupDropped: Bool = false
+    /// True while this take is written in fragments, with no sidecar
+    /// (`CrashBackup.Kind.fragments`: AAC in DoublEnder Cloud). Set at
+    /// record start.
+    @Published var writesInFragments: Bool = false
     /// Whether the current or last take has a voice in it. Reset in
     /// `startRecording` and kept after stop, so the VM can report how the take
     /// ended. Updated at most once a second.
@@ -165,6 +173,9 @@ class AudioEngine: NSObject, ObservableObject {
     private var assetWriter: AVAssetWriter?
     private var assetWriterInput: AVAssetWriterInput?
     private var pcmSidecar: PCMSidecar?
+    /// The running take's marker, when it is written in fragments
+    /// (`TakeInProgress`). Under writerLock.
+    private var takeMarker: TakeInProgress?
     /// Output settings (AAC or WAV) chosen at startRecording and consumed
     /// by the delegate when it builds the writer input on first sample.
     /// Cleared on stop / cancel.
@@ -1206,6 +1217,12 @@ class AudioEngine: NSObject, ObservableObject {
         }
 
         let writer = try AVAssetWriter(outputURL: fileURL, fileType: fileType)
+        let crashBackup = CrashBackup.kind(for: format)
+        if crashBackup == .fragments {
+            // A fragment every couple of seconds: a crash leaves a file that
+            // reads up to the last one (`TakeInProgress`).
+            writer.movieFragmentInterval = CrashBackup.fragmentInterval
+        }
 
         // Description metadata (Notes field). M4A honors this in the moov
         // atom; for WAV the writer may drop it depending on the container.
@@ -1229,14 +1246,26 @@ class AudioEngine: NSObject, ObservableObject {
         writerLock.unlock()
 
         // Open the crash-recovery sidecar immediately so even a crash before
-        // the first CMSampleBuffer leaves a recoverable artifact on disk.
-        let provisionalRate = provisionalSidecarSampleRate()
-        let sidecar = PCMSidecar(mainOutput: fileURL, sampleRate: provisionalRate, channels: 1)
+        // the first CMSampleBuffer leaves a recoverable artifact on disk. A
+        // take written in fragments gets its marker instead (`CrashBackup`).
+        let sidecar = crashBackup == .sidecar
+            ? PCMSidecar(mainOutput: fileURL, sampleRate: provisionalSidecarSampleRate(), channels: 1)
+            : nil
+        let marker = crashBackup == .fragments ? TakeInProgress(take: fileURL) : nil
         writerLock.lock()
         pcmSidecar = sidecar
+        takeMarker?.finish()
+        takeMarker = marker
         writerLock.unlock()
 
-        if sidecar == nil {
+        if crashBackup == .fragments {
+            // Without its marker the take still reads after a crash, but
+            // nothing would find it at the next launch: no crash recovery.
+            if marker == nil {
+                logger.warning("TakeInProgress marker failed — a crash would not be recovered at the next launch.")
+            }
+            DispatchQueue.main.async { self.sidecarUnavailable = marker == nil }
+        } else if sidecar == nil {
             logger.warning("PCMSidecar init failed — this recording has no crash-recovery safety net.")
             DispatchQueue.main.async { self.sidecarUnavailable = true }
         } else {
@@ -1261,6 +1290,8 @@ class AudioEngine: NSObject, ObservableObject {
         firstBufferWatchdog?.cancel()
         firstBufferWatchdog = nil
         sidecarFailedDuringRecording = false
+        crashBackupDropped = false
+        writesInFragments = crashBackup == .fragments
         voiceStatus = VoiceDetector.Status()
         writerQueue.async {
             self.voiceDetector = VoiceDetector()
@@ -1294,6 +1325,32 @@ class AudioEngine: NSObject, ObservableObject {
         )
     }
 
+    /// Delete the running take's crash backup and record on without it, to
+    /// make room on a nearly full disk (`DiskSpaceChecker.shouldDropCrashBackup`).
+    /// The take's own file is untouched. From here on a crash, or a file that
+    /// can't be finished, loses the take: there is nothing to recover it from.
+    /// Main thread.
+    func dropCrashBackup() {
+        guard isRecording, !crashBackupDropped, !writesInFragments else { return }
+        crashBackupDropped = true
+        logger.info("Disk nearly full: deleting the crash backup and recording on without it.")
+        // On writerQueue, so no delegate call still holds the sidecar when it
+        // goes: each takes it under writerLock and hands it its buffer before
+        // returning. A stop drains writerQueue first, so it finds it gone.
+        writerQueue.async {
+            self.writerLock.lock()
+            let sidecar = self.pcmSidecar
+            self.pcmSidecar = nil
+            self.writerLock.unlock()
+            guard let sidecar else { return }
+            // `discard` waits for the writes already queued to it; off
+            // writerQueue, so the take's own file never waits on that.
+            DispatchQueue.global(qos: .utility).async {
+                sidecar.discard()
+            }
+        }
+    }
+
     /// True while a take is in progress — used by RecorderViewModel.reset()
     /// to abandon stale engine state without deleting recovery files.
     var isRecordingActive: Bool { isRecording }
@@ -1322,7 +1379,15 @@ class AudioEngine: NSObject, ObservableObject {
         writerLock.lock()
         pcmSidecar?.close()
         assetWriterInput?.markAsFinished()
-        assetWriter?.cancelWriting()
+        if let marker = takeMarker {
+            // Written in fragments: the file holds the take, and cancelWriting
+            // would delete it. Left as it is, with its marker, for launch-time
+            // recovery, as a sidecar is.
+            marker.leaveForRecovery()
+        } else {
+            assetWriter?.cancelWriting()
+        }
+        takeMarker = nil
         assetWriter = nil
         assetWriterInput = nil
         pcmSidecar = nil
@@ -1369,9 +1434,11 @@ class AudioEngine: NSObject, ObservableObject {
         let writer = assetWriter
         let input = assetWriterInput
         let sidecar = pcmSidecar
+        let marker = takeMarker
         assetWriter = nil
         assetWriterInput = nil
         pcmSidecar = nil
+        takeMarker = nil
         pendingOutputSettings = nil
         pendingFileURL = nil
         writerLock.unlock()
@@ -1381,6 +1448,7 @@ class AudioEngine: NSObject, ObservableObject {
         input?.markAsFinished()
         writer?.cancelWriting()
         sidecar?.discard()
+        marker?.finish()
 
         DispatchQueue.main.async {
             completion()
@@ -1418,10 +1486,12 @@ class AudioEngine: NSObject, ObservableObject {
         let writer = assetWriter
         let input = assetWriterInput
         let sidecar = pcmSidecar
+        let marker = takeMarker
         let didAppend = didAppendAtLeastOneSample
         assetWriter = nil
         assetWriterInput = nil
         pcmSidecar = nil
+        takeMarker = nil
         pendingOutputSettings = nil
         pendingFileURL = nil
         writerLock.unlock()
@@ -1433,6 +1503,7 @@ class AudioEngine: NSObject, ObservableObject {
         // someone clicks. It still arrives after everything queued before it.
         guard let writer = writer else {
             sidecar?.close()
+            marker?.finish()
             MainRunLoop.deliver {
                 completion(.failure(RecordingError.noActiveRecording))
             }
@@ -1447,6 +1518,7 @@ class AudioEngine: NSObject, ObservableObject {
             logger.info("stopRecording with zero samples appended — silently discarding")
             sidecar?.discard()
             writer.cancelWriting()
+            marker?.finish()
             MainRunLoop.deliver { completion(.success(nil)) }
             return
         }
@@ -1462,7 +1534,23 @@ class AudioEngine: NSObject, ObservableObject {
             MainRunLoop.deliver {
                 if completed {
                     sidecar?.discard()
+                    marker?.finish()
                     completion(.success(outputURL))
+                } else if let marker {
+                    // Written in fragments: what reached the file reads, all but
+                    // the last fragment at most, so that is the take. If none
+                    // of it reads, the marker stays for the next launch, which
+                    // deletes an empty shell and keeps anything else.
+                    if let seconds = TakeInProgress.readableSeconds(of: outputURL), seconds > 0 {
+                        marker.finish()
+                        DiagnosticLogger.shared.log(
+                            "WRITER // could not finish (\(reason)); kept the \(Int(seconds)) s its fragments hold",
+                            level: .warn)
+                        completion(.success(outputURL))
+                    } else {
+                        marker.leaveForRecovery()
+                        completion(.failure(RecordingError.writerFinishedWithError(reason)))
+                    }
                 } else {
                     // Kept open, and so locked, for the recovery that follows
                     // (`takeSidecarOfFailedTake`).
@@ -1929,9 +2017,11 @@ extension AudioEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
             return
         }
 
+        let abortedMarker = takeMarker
         assetWriter = nil
         assetWriterInput = nil
         pcmSidecar = nil
+        takeMarker = nil
         pendingOutputSettings = nil
         pendingFileURL = nil
         consecutiveWriteErrors = 0
@@ -1942,6 +2032,9 @@ extension AudioEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
         logger.error("AVAssetWriter tear-down: \(reason, privacy: .public)")
         abortedSidecar?.close()
         writer?.cancelWriting()
+        // No audio reached the file (a take with some waits for stopRecording,
+        // above), and cancelWriting has deleted it.
+        abortedMarker?.finish()
         guard shouldNotifyVM else { return }
         DispatchQueue.main.async {
             self.interruptionWatchdog?.cancel()

@@ -18,6 +18,44 @@ import OSLog
 /// to mono the way AVAssetWriter mixes the main file (see
 /// `normalizedMonoFloatSamples`). Recovered WAVs are written as 32-bit float
 /// for the same reason.
+/// How a take is protected against a crash.
+///
+/// AAC in DoublEnder Cloud is written in fragments (`TakeInProgress`): a crash
+/// leaves an .m4a that reads up to its last fragment, at most
+/// `fragmentInterval` short, with no second copy of the audio. Every other take
+/// mirrors itself into a `PCMSidecar`, uncompressed, about 690 MB an hour, six
+/// times an AAC file. A Cloud take goes to the producer once it is saved and is
+/// then deleted from the guest's Mac, so there the sidecar was most of the disk
+/// a take used. Up to 2.11.8 every take had a sidecar. WAV needs none of this:
+/// a cut-off WAV still plays, but the sidecar also carries it through a file
+/// that can't be finished, so it keeps one.
+///
+/// Compiled into both builds so the public tests hold it to its rules.
+enum CrashBackup {
+    enum Kind: Equatable {
+        /// A `.pcmrec` beside the take, re-wrapped to WAV after a crash.
+        case sidecar
+        /// The take itself, written in fragments, with a `TakeInProgress` marker.
+        case fragments
+    }
+
+    /// How often a fragmented take adds a fragment: the most a crash can lose.
+    static let fragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
+
+    /// True in the DoublEnder Cloud build.
+    static var isCloudBuild: Bool {
+        #if GCS_ENABLED
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    static func kind(for format: OutputFormat, cloud: Bool = isCloudBuild) -> Kind {
+        cloud && format == .aac ? .fragments : .sidecar
+    }
+}
+
 final class PCMSidecar {
     /// Extension appended to the main output path: `Recording.m4a.pcmrec`.
     static let pathExtension = "pcmrec"

@@ -612,7 +612,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     /// A PCM sidecar on disk means a previous recording never finalized —
     /// the matching .m4a (if any) is unplayable. Present a themed dialog
     /// per sidecar that re-wraps it into a valid WAV off the main thread.
-    /// Returns the WAVs the user recovered.
+    /// A `TakeInProgress` marker means a take written in fragments never
+    /// finished; its file reads as it is. Returns the takes recovered: those,
+    /// and the WAVs the user recovered.
     @discardableResult
     private func runCrashRecoveryIfNeeded() -> [URL] {
         let fm = FileManager.default
@@ -656,8 +658,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
 
+        // Takes written in fragments (`TakeInProgress`) that never finished.
+        // Their files read up to the last fragment, so there is nothing to
+        // convert and no dialog: one with audio joins the recovered takes, and
+        // the Cloud build offers it for upload with the rest. A take another
+        // copy of the app is still recording holds its marker and is skipped.
+        // Only the Cloud build writes them, and only it acts on them: the
+        // public DoublEnder on the same Desktop would delete a crashed Cloud
+        // take's marker and offer it nothing, and Cloud would then never find it.
+        var recoveredInPlace: [URL] = []
+        let leftMarkers = CrashBackup.isCloudBuild ? TakeInProgress.markersLeftByEndedTakes(in: entries) : []
+        for marker in leftMarkers {
+            guard let take = TakeInProgress.takeURL(forMarker: marker) else { continue }
+            switch TakeInProgress.recovery(forTake: take) {
+            case .recovered:
+                let seconds = TakeInProgress.readableSeconds(of: take).map { Int($0) } ?? 0
+                DiagnosticLogger.shared.log("RECOVERED // \(take.lastPathComponent), \(seconds) s, from its fragments after the app ended mid-take",
+                                            level: .event)
+                recoveredInPlace.append(take)
+            case .empty:
+                logger.info("Deleting \(take.lastPathComponent, privacy: .public): the app ended before any of it was written")
+                try? fm.removeItem(at: take)
+            case .unreadable:
+                logger.warning("\(take.lastPathComponent, privacy: .public) never finished and can't be read; keeping it")
+            case .missing:
+                break
+            }
+            try? fm.removeItem(at: marker)
+        }
+
         let recoverable = sidecars.filter { PCMSidecar.hasRecoverableContent(at: $0) }
-        guard !recoverable.isEmpty else { return [] }
+        guard !recoverable.isEmpty else { return recoveredInPlace }
 
         // Recovery is a gate the user must clear before using the app — keep
         // the main recorder window hidden until every sidecar is resolved,
@@ -667,7 +698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         mainWindow?.orderOut(nil)
         let recovered = recoverable.compactMap { presentRecoveryDialog(for: $0) }
         mainWindow?.makeKeyAndOrderFront(nil)
-        return recovered
+        return recoveredInPlace + recovered
     }
 
     #if GCS_ENABLED

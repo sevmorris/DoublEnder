@@ -376,3 +376,48 @@ final class UploadRetryTests: XCTestCase {
         XCTAssertFalse(UploadRetry.isConnectivity(CocoaError(.fileReadUnknown)))
     }
 }
+
+/// What an upload that succeeded does with the take's Desktop copy.
+final class UploadedTakeTests: XCTestCase {
+
+    private func makeTake() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("UploadedTakeTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let take = dir.appendingPathComponent("Ada.m4a")
+        try Data(repeating: 1, count: 4096).write(to: take)
+        return take
+    }
+
+    func testTheLocalCopyIsDeletedOutright() throws {
+        let take = try makeTake()
+        XCTAssertTrue(UploadedTake.deleteLocalCopy(at: take))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: take.path))
+    }
+
+    /// Another copy of the app, or the guest, got there first: it is gone all the same.
+    func testATakeAlreadyGoneCountsAsDeleted() throws {
+        let take = try makeTake()
+        try FileManager.default.removeItem(at: take)
+        XCTAssertTrue(UploadedTake.deleteLocalCopy(at: take))
+    }
+
+    /// Deleted while this process holds the upload's lock on it, as it does.
+    func testItGoesWhileItsUploadLockIsHeld() throws {
+        let take = try makeTake()
+        guard case .taken(let lock) = InUseLock.take(take) else { return XCTFail("could not lock the take") }
+        defer { lock.release() }
+        XCTAssertTrue(UploadedTake.deleteLocalCopy(at: take))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: take.path))
+    }
+
+    func testTheConfirmationSaysWhereTheTakeIs() {
+        XCTAssertEqual(UploadedTake.confirmationMessage(success: true, keptLocally: false),
+                       "Uploaded, and removed from this Mac.")
+        XCTAssertEqual(UploadedTake.confirmationMessage(success: true, keptLocally: true),
+                       "Saved to Desktop and uploaded.")
+        XCTAssertEqual(UploadedTake.confirmationMessage(success: false, keptLocally: true),
+                       "Saved to Desktop. Upload failed.")
+    }
+}

@@ -8,6 +8,23 @@ enum DiskSpaceChecker {
     /// more at a higher native rate — require more headroom up front.
     private static let minimumFreeBytesWAV: Int64 = 200 * 1024 * 1024
 
+    /// Free space below which a take in progress deletes its crash backup
+    /// (`PCMSidecar`) and records on without it. The backup is uncompressed
+    /// 32-bit float, about 690 MB an hour at 48 kHz: six times what an AAC
+    /// take's own file uses (about 115 MB an hour), and more than a WAV's.
+    /// Without it, 1 GB holds about 8 more hours of AAC before the stop at
+    /// `minimumFreeBytes`, where with it it held about 1. A crash after that
+    /// loses the take, since an M4A is unplayable until it is finished.
+    static let crashBackupDropFreeBytes: Int64 = 1024 * 1024 * 1024
+
+    /// True when a take with `freeBytes` left on the Desktop's volume should
+    /// give up its crash backup. False when the space can't be read: the stop
+    /// check, which fails closed, deals with that.
+    static func shouldDropCrashBackup(freeBytes: Int64?) -> Bool {
+        guard let freeBytes else { return false }
+        return freeBytes < crashBackupDropFreeBytes
+    }
+
     static func minimumFreeBytes(for format: OutputFormat) -> Int64 {
         switch format {
         case .aac: return minimumFreeBytesAAC
