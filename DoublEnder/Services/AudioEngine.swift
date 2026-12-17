@@ -1986,17 +1986,27 @@ extension AudioEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
         let writer = assetWriter
         let abortedSidecar = pcmSidecar
         let hadSamples = didAppendAtLeastOneSample
-        let shouldNotifyVM = isRecording
+        let plan = WriterTearDown.plan(recording: isRecording, hadSamples: hadSamples, hasWriter: writer != nil)
 
-        if shouldNotifyVM {
-            isRecording = false
-            recordingInputDeviceUID = nil
-            disconnectStopPending = true
+        if plan == .leaveToStopUnderWay {
+            // A stop, a discard or an abandon cleared isRecording after this
+            // buffer passed the check at the top of captureOutput, and waits
+            // on writerQueue to take the writer as it is. Left to it: it
+            // finishes the take, or keeps what the file or sidecar holds.
+            // Until 2026-12-16 this cancelled the writer, which deletes the
+            // file, and a take written in fragments, with no sidecar, was lost.
+            logger.error("AVAssetWriter error as the take stopped — left to the stop: \(reason, privacy: .public)")
+            writerLock.unlock()
+            return
         }
+
+        isRecording = false
+        recordingInputDeviceUID = nil
+        disconnectStopPending = true
 
         // Writer still has captured samples — leave refs intact so
         // stopRecording can finalize rather than losing the main file.
-        if shouldNotifyVM && hadSamples && writer != nil {
+        if plan == .finishInStop {
             consecutiveWriteErrors = 0
             consecutiveDropCount = 0
             writerLock.unlock()
@@ -2035,7 +2045,6 @@ extension AudioEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
         // No audio reached the file (a take with some waits for stopRecording,
         // above), and cancelWriting has deleted it.
         abortedMarker?.finish()
-        guard shouldNotifyVM else { return }
         DispatchQueue.main.async {
             self.interruptionWatchdog?.cancel()
             self.interruptionWatchdog = nil
@@ -2114,5 +2123,24 @@ extension AudioEngine: AVCaptureAudioDataOutputSampleBufferDelegate {
         DispatchQueue.main.async { [weak self] in
             self?.voiceStatus = status
         }
+    }
+}
+
+/// What a failed writer does with the take (`AudioEngine.tearDownWriterLocked`),
+/// decided apart from the engine so tests can check it.
+enum WriterTearDown: Equatable {
+    /// Nothing: a stop is under way and takes the writer as it is.
+    case leaveToStopUnderWay
+    /// The writer has audio: kept for the recorder's stop to finish.
+    case finishInStop
+    /// No audio reached the file: the writer is cancelled, which deletes it.
+    case cancelNow
+
+    /// `recording` is the engine's flag as the writer failed: false only when
+    /// a stop, a discard or an abandon has just cleared it, since a buffer
+    /// reaches the writer only while it is set.
+    static func plan(recording: Bool, hadSamples: Bool, hasWriter: Bool) -> WriterTearDown {
+        guard recording else { return .leaveToStopUnderWay }
+        return hadSamples && hasWriter ? .finishInStop : .cancelNow
     }
 }

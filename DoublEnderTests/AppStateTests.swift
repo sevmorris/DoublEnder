@@ -313,6 +313,21 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(CrashBackup.kind(for: .wav, cloud: false), .sidecar)
     }
 
+    /// A writer that fails as the guest stops is left to that stop, which keeps
+    /// what the file holds. Cancelling it there deleted a fragmented take, which
+    /// has no sidecar to fall back on. Only a writer with no audio is cancelled.
+    func testAWriterThatFailsAsTheTakeStopsIsLeftToTheStop() {
+        for hadSamples in [false, true] {
+            for hasWriter in [false, true] {
+                XCTAssertEqual(WriterTearDown.plan(recording: false, hadSamples: hadSamples, hasWriter: hasWriter),
+                               .leaveToStopUnderWay)
+            }
+        }
+        XCTAssertEqual(WriterTearDown.plan(recording: true, hadSamples: true, hasWriter: true), .finishInStop)
+        XCTAssertEqual(WriterTearDown.plan(recording: true, hadSamples: false, hasWriter: true), .cancelNow)
+        XCTAssertEqual(WriterTearDown.plan(recording: true, hadSamples: true, hasWriter: false), .cancelNow)
+    }
+
     func testTakeInfoIsValidJSON() {
         let take = SessionDiagnostics.TakeInfo(
             end: .saved, cause: "user", seconds: 42, droppedFrames: false,
