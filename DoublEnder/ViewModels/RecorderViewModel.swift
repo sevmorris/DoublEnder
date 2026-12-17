@@ -2576,17 +2576,24 @@ class RecorderViewModel: ObservableObject {
                 // The same sanitized summary is all the heartbeat reports.
                 let uploadError = summary.status.map { "\(summary.label) \($0)" } ?? summary.label
                 onMainQueue { self.lastUploadError = uploadError }
-                // Cloud Storage no longer has the session (they last a week):
-                // nothing sent to it will ever succeed. Forget it, and the
-                // next attempt opens a new one and sends the file again.
-                if PendingUpload.sessionIsGone(status: summary.status) {
+                // Cloud Storage no longer has the session (they last a week), or
+                // it refused the file's checksum: nothing sent to it will ever
+                // succeed. Forget it, and the next attempt opens a new one and
+                // sends the file again (`PendingUpload.sessionIsSpent`).
+                let checksumRejected: Bool
+                if case .integrityMismatch? = error as? Uploader.UploaderError {
+                    checksumRejected = true
+                } else {
+                    checksumRejected = false
+                }
+                if PendingUpload.sessionIsSpent(status: summary.status, checksumRejected: checksumRejected) {
                     let dropped = uploads.change { uploads -> Bool in
                         guard let record = uploads.record(for: fileURL), record.sessionURI != nil else { return false }
                         uploads.update(record.withoutSession)
                         return true
                     }
                     if dropped {
-                        logger.warning("Upload session gone (HTTP \(statusText, privacy: .public)); the next attempt starts a new one.")
+                        logger.warning("Upload session spent (\(summary.label, privacy: .public), HTTP \(statusText, privacy: .public)); the next attempt starts a new one.")
                     }
                 }
                 // Deterministic failures (integrity mismatch, credential/signing)

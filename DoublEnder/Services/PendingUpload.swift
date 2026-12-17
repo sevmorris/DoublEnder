@@ -67,6 +67,19 @@ struct PendingUpload: Codable, Equatable {
     static func sessionIsGone(status: Int?) -> Bool {
         status == 404 || status == 410
     }
+
+    /// True when the next attempt must open a new session rather than resume
+    /// this one: Cloud Storage no longer has it (`sessionIsGone`), or it
+    /// refused the file's checksum. A session that failed its checksum is
+    /// finished for good, and Cloud Storage answers every later request to it
+    /// with 400, so until 2026-12-16 a take that failed once failed at every
+    /// retry, by the guest, the producer or by itself, and at every launch.
+    /// A 400 is dropped too, for a session an earlier version kept in that
+    /// state: our requests to a session are always well formed, so a 400
+    /// never clears, and a new session costs only the bytes sent again.
+    static func sessionIsSpent(status: Int?, checksumRejected: Bool) -> Bool {
+        checksumRejected || status == 400 || sessionIsGone(status: status)
+    }
 }
 
 /// Cloud: every take still to be uploaded, oldest first.
