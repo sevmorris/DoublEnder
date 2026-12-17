@@ -182,7 +182,7 @@ struct HelpView: View {
                     DoublEnder won't let you lose a recording by mistake.
                     """)
                     definition("Quitting mid-record", "Pressing ⌘Q or ⌘W, or the close button at the top left of the faceplate, while recording shows a confirmation. Choose Stop & Save to finalize the file, Quit Without Saving to discard it, or Cancel to keep going.")
-                    definition("Crash recovery", "If the app exits unexpectedly while a recording is in progress, the next launch offers to recover the audio as a WAV file or delete it. If the original recording finalized cleanly before the crash, a Keep Saved option appears instead so the intact file is left untouched.")
+                    definition("Crash recovery", "If the app exits unexpectedly while a recording is in progress, an AAC recording is kept up to about two seconds before it stopped, and the next launch recovers it. For a WAV recording, the next launch offers to recover the audio as a WAV file or delete it. If the original recording finalized cleanly before the crash, a Keep Saved option appears instead so the intact file is left untouched.")
                 }
 
                 dividerRow

@@ -24,14 +24,37 @@ final class TakeInProgressTests: XCTestCase {
 
     func testTheMarkerIsAHiddenFileNamedForItsTake() {
         let take = dir.appendingPathComponent("Ada Lovelace.m4a")
-        let marker = TakeInProgress.markerURL(for: take)
-        XCTAssertEqual(marker.lastPathComponent, ".Ada Lovelace.m4a.recording")
-        XCTAssertEqual(TakeInProgress.takeURL(forMarker: marker)?.lastPathComponent, take.lastPathComponent)
+        let cloud = TakeInProgress.markerURL(for: take, cloud: true)
+        XCTAssertEqual(cloud.lastPathComponent, ".Ada Lovelace.m4a.recording")
+        XCTAssertEqual(TakeInProgress.takeURL(forMarker: cloud, cloud: true)?.lastPathComponent, take.lastPathComponent)
+        let local = TakeInProgress.markerURL(for: take, cloud: false)
+        XCTAssertEqual(local.lastPathComponent, ".Ada Lovelace.m4a.recording-local")
+        XCTAssertEqual(TakeInProgress.takeURL(forMarker: local, cloud: false)?.lastPathComponent, take.lastPathComponent)
+    }
+
+    /// Cloud offers the takes it recovers for upload, so it must never take a
+    /// Local one, and Local must never take, and delete, a Cloud take's marker.
+    /// Cloud 2.11.9cr and 2.11.10cr test `hasSuffix(".recording")` as `cloud:
+    /// true` does, so they leave a Local marker alone too.
+    func testEachAppFindsOnlyItsOwnMarkers() throws {
+        let take = dir.appendingPathComponent("Ada.m4a")
+        let cloud = TakeInProgress.markerURL(for: take, cloud: true)
+        let local = TakeInProgress.markerURL(for: take, cloud: false)
+        XCTAssertNil(TakeInProgress.takeURL(forMarker: local, cloud: true))
+        XCTAssertFalse(local.lastPathComponent.hasSuffix(".recording"))
+        XCTAssertNil(TakeInProgress.takeURL(forMarker: cloud, cloud: false))
+        try Data().write(to: cloud)
+        try Data().write(to: local)
+        XCTAssertEqual(TakeInProgress.markersLeftByEndedTakes(in: try entries(), cloud: true).map(\.lastPathComponent),
+                       [cloud.lastPathComponent])
+        XCTAssertEqual(TakeInProgress.markersLeftByEndedTakes(in: try entries(), cloud: false).map(\.lastPathComponent),
+                       [local.lastPathComponent])
     }
 
     func testOtherFilesAreNotMarkers() {
-        for name in [".DS_Store", "Ada.m4a.recording", ".recording", ".Ada.m4a", "Ada.m4a"] {
-            XCTAssertNil(TakeInProgress.takeURL(forMarker: dir.appendingPathComponent(name)), name)
+        for name in [".DS_Store", "Ada.m4a.recording", ".recording", ".recording-local", ".Ada.m4a", "Ada.m4a"] {
+            XCTAssertNil(TakeInProgress.takeURL(forMarker: dir.appendingPathComponent(name), cloud: true), name)
+            XCTAssertNil(TakeInProgress.takeURL(forMarker: dir.appendingPathComponent(name), cloud: false), name)
         }
     }
 
@@ -54,7 +77,7 @@ final class TakeInProgressTests: XCTestCase {
         let marker = try XCTUnwrap(TakeInProgress(take: dir.appendingPathComponent("Ada.m4a")))
         marker.leaveForRecovery()
         XCTAssertEqual(TakeInProgress.markersLeftByEndedTakes(in: try entries()).map(\.lastPathComponent),
-                       [".Ada.m4a.recording"])
+                       [".Ada.m4a" + TakeInProgress.suffix()])
     }
 
     func testRecoveryOfAMissingTake() {

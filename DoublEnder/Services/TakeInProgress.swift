@@ -4,20 +4,30 @@ import Foundation
 import OSLog
 
 /// Crash protection for a take written in fragments (`CrashBackup.Kind.fragments`:
-/// AAC in DoublEnder Cloud), in place of a `.pcmrec` sidecar.
+/// AAC), in place of a `.pcmrec` sidecar.
 ///
 /// The writer adds a fragment to the .m4a every `CrashBackup.fragmentInterval`,
 /// so a take cut off by a crash or a power cut can be read up to its last
 /// fragment, with no second copy of the audio. What it cannot say is that the
 /// take never finished: a fragmented file opens like a finished one. This
-/// marker says it. It is an empty hidden file beside the take, `.NAME.recording`,
+/// marker says it. It is an empty hidden file beside the take, `.NAME.recording`
+/// in DoublEnder Cloud and `.NAME.recording-local` in the public DoublEnder,
 /// created locked when the take starts and deleted when the take ends in any
 /// planned way. The lock is the sidecar's, flock(2), held while the take
 /// records, so another copy of the app scanning the Desktop leaves a live take
 /// alone, and the kernel drops it however the process ends. A marker nobody
 /// holds is a take that never finished, for crash recovery at the next launch.
+///
+/// Each app recovers only its own takes: the two can share a Desktop, and Cloud
+/// offers what it recovers for upload, which a Local take must never be. The
+/// endings keep them apart, for copies already installed too: Cloud 2.11.9cr
+/// and 2.11.10cr look only for `.recording`, which `.recording-local` doesn't
+/// end with, and Local before 2.11.11 looks for no marker at all.
 final class TakeInProgress {
-    static let suffix = ".recording"
+    /// The ending of this app's markers.
+    static func suffix(cloud: Bool = CrashBackup.isCloudBuild) -> String {
+        cloud ? ".recording" : ".recording-local"
+    }
 
     private static let logger = Logger(subsystem: DiagnosticLogger.subsystem, category: "TakeInProgress")
 
@@ -26,22 +36,23 @@ final class TakeInProgress {
     private let guardLock = NSLock()
 
     /// The marker for `take`: hidden, beside it.
-    static func markerURL(for take: URL) -> URL {
-        take.deletingLastPathComponent().appendingPathComponent("." + take.lastPathComponent + suffix)
+    static func markerURL(for take: URL, cloud: Bool = CrashBackup.isCloudBuild) -> URL {
+        take.deletingLastPathComponent().appendingPathComponent("." + take.lastPathComponent + suffix(cloud: cloud))
     }
 
     /// The take a marker stands for, or nil when `marker` isn't one.
-    static func takeURL(forMarker marker: URL) -> URL? {
+    static func takeURL(forMarker marker: URL, cloud: Bool = CrashBackup.isCloudBuild) -> URL? {
         let name = marker.lastPathComponent
+        let suffix = suffix(cloud: cloud)
         guard name.hasPrefix("."), name.hasSuffix(suffix), name.count > 1 + suffix.count else { return nil }
         let takeName = String(name.dropFirst().dropLast(suffix.count))
         return marker.deletingLastPathComponent().appendingPathComponent(takeName)
     }
 
     /// The markers among `entries` whose take is not still recording, in this
-    /// process or another: takes that never finished.
-    static func markersLeftByEndedTakes(in entries: [URL]) -> [URL] {
-        entries.filter { takeURL(forMarker: $0) != nil && !InUseLock.isHeld($0) }
+    /// process or another: takes that never finished. This app's only.
+    static func markersLeftByEndedTakes(in entries: [URL], cloud: Bool = CrashBackup.isCloudBuild) -> [URL] {
+        entries.filter { takeURL(forMarker: $0, cloud: cloud) != nil && !InUseLock.isHeld($0) }
     }
 
     /// Creates the marker for `take`, locked. Nil when it can't: the take then

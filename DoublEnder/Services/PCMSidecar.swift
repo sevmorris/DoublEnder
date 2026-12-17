@@ -20,15 +20,14 @@ import OSLog
 /// for the same reason.
 /// How a take is protected against a crash.
 ///
-/// AAC in DoublEnder Cloud is written in fragments (`TakeInProgress`): a crash
-/// leaves an .m4a that reads up to its last fragment, at most
-/// `fragmentInterval` short, with no second copy of the audio. Every other take
-/// mirrors itself into a `PCMSidecar`, uncompressed, about 690 MB an hour, six
-/// times an AAC file. A Cloud take goes to the producer once it is saved and is
-/// then deleted from the guest's Mac, so there the sidecar was most of the disk
-/// a take used. Up to 2.11.8 every take had a sidecar. WAV needs none of this:
-/// a cut-off WAV still plays, but the sidecar also carries it through a file
-/// that can't be finished, so it keeps one.
+/// AAC is written in fragments (`TakeInProgress`): a crash leaves an .m4a that
+/// reads up to its last fragment, at most `fragmentInterval` short, with no
+/// second copy of the audio. A WAV take mirrors itself into a `PCMSidecar`,
+/// uncompressed, about 690 MB an hour, six times an AAC file, which was most of
+/// the disk an AAC take used while it had one. A cut-off WAV still plays, but
+/// the sidecar also carries it through a file that can't be finished, so it
+/// keeps one. Up to 2.11.8 every take had a sidecar; DoublEnder Cloud wrote AAC
+/// in fragments from 2.11.9cr, and the public DoublEnder from 2.11.11.
 ///
 /// Compiled into both builds so the public tests hold it to its rules.
 enum CrashBackup {
@@ -42,7 +41,8 @@ enum CrashBackup {
     /// How often a fragmented take adds a fragment: the most a crash can lose.
     static let fragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
-    /// True in the DoublEnder Cloud build.
+    /// True in the DoublEnder Cloud build. Each app keeps to its own takes'
+    /// markers (`TakeInProgress.suffix(cloud:)`).
     static var isCloudBuild: Bool {
         #if GCS_ENABLED
         return true
@@ -51,8 +51,8 @@ enum CrashBackup {
         #endif
     }
 
-    static func kind(for format: OutputFormat, cloud: Bool = isCloudBuild) -> Kind {
-        cloud && format == .aac ? .fragments : .sidecar
+    static func kind(for format: OutputFormat) -> Kind {
+        format == .aac ? .fragments : .sidecar
     }
 }
 
