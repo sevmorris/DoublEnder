@@ -58,6 +58,20 @@ final class PendingUploadTests: XCTestCase {
             XCTAssertFalse(PendingUpload.sessionIsGone(status: status), "\(String(describing: status))")
         }
     }
+
+    /// A session that refused the file's checksum answers 400 for good, so it
+    /// is dropped with one Cloud Storage no longer has. Everything else that
+    /// fails an attempt keeps the session, so the next attempt resumes.
+    func testASessionThatFailedItsChecksumIsGivenUp() {
+        XCTAssertTrue(PendingUpload.sessionIsSpent(status: nil, checksumRejected: true))
+        for status in [400, 404, 410] {
+            XCTAssertTrue(PendingUpload.sessionIsSpent(status: status, checksumRejected: false), "\(status)")
+        }
+        for status in [nil, 308, 403, 408, 429, 500, 503] as [Int?] {
+            XCTAssertFalse(PendingUpload.sessionIsSpent(status: status, checksumRejected: false),
+                           "\(String(describing: status))")
+        }
+    }
 }
 
 /// Defaults held in memory, for what `PendingUploads` calls. Each call is safe
