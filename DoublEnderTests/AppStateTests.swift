@@ -306,11 +306,9 @@ final class SessionDiagnosticsTests: XCTestCase {
         XCTAssertEqual(SessionDiagnostics.crashBackupState(unavailable: false, failed: true, dropped: true), "dropped")
     }
 
-    func testCloudWritesAACInFragmentsAndEverythingElseWithASidecar() {
-        XCTAssertEqual(CrashBackup.kind(for: .aac, cloud: true), .fragments)
-        XCTAssertEqual(CrashBackup.kind(for: .wav, cloud: true), .sidecar)
-        XCTAssertEqual(CrashBackup.kind(for: .aac, cloud: false), .sidecar)
-        XCTAssertEqual(CrashBackup.kind(for: .wav, cloud: false), .sidecar)
+    func testAACIsWrittenInFragmentsAndWAVWithASidecar() {
+        XCTAssertEqual(CrashBackup.kind(for: .aac), .fragments)
+        XCTAssertEqual(CrashBackup.kind(for: .wav), .sidecar)
     }
 
     /// A writer that fails as the guest stops is left to that stop, which keeps

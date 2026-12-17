@@ -198,6 +198,24 @@ enum RecordingSavedConfirmation {
     }
 }
 
+/// Told at launch for each AAC take that a crash or a power cut ended, and that
+/// was kept up to its last fragment (`TakeInProgress`). The public DoublEnder
+/// only: DoublEnder Cloud offers such a take for upload instead.
+enum RecoveredTakeConfirmation {
+    static let message = "A recording that was cut off when DoublEnder quit has been recovered."
+    static let note = "It's on the Desktop, and may be up to 2 seconds short."
+
+    static func present(fileName: String) {
+        ThemedConfirmation.present(
+            iconName: "arrow.counterclockwise.circle.fill",
+            title: "DoublEnder",
+            message: message,
+            fileName: fileName,
+            note: note
+        )
+    }
+}
+
 /// A small panel over whatever the guest is doing, on every Space and over a
 /// full-screen call. It takes nothing from the call: the app doesn't activate
 /// and the keyboard stays where it is. It isn't modal, so it holds up no quit,

@@ -661,14 +661,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // Takes written in fragments (`TakeInProgress`) that never finished.
         // Their files read up to the last fragment, so there is nothing to
         // convert and no dialog: one with audio joins the recovered takes, and
-        // the Cloud build offers it for upload with the rest. A take another
-        // copy of the app is still recording holds its marker and is skipped.
-        // Only the Cloud build writes them, and only it acts on them: the
-        // public DoublEnder on the same Desktop would delete a crashed Cloud
-        // take's marker and offer it nothing, and Cloud would then never find it.
+        // the Cloud build offers it for upload with the rest, while the public
+        // DoublEnder says it was recovered. A take another copy of the app is
+        // still recording holds its marker and is skipped. Each app finds only
+        // its own markers (`TakeInProgress.suffix(cloud:)`): Cloud offers what
+        // it recovers for upload, which a Local take must never be, and Local
+        // would take a Cloud take's marker and offer it nothing.
         var recoveredInPlace: [URL] = []
-        let leftMarkers = CrashBackup.isCloudBuild ? TakeInProgress.markersLeftByEndedTakes(in: entries) : []
-        for marker in leftMarkers {
+        for marker in TakeInProgress.markersLeftByEndedTakes(in: entries) {
             guard let take = TakeInProgress.takeURL(forMarker: marker) else { continue }
             switch TakeInProgress.recovery(forTake: take) {
             case .recovered:
@@ -686,6 +686,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             try? fm.removeItem(at: marker)
         }
+        #if !GCS_ENABLED
+        // Nothing else would tell the user: there is no upload to offer it in.
+        for take in recoveredInPlace {
+            RecoveredTakeConfirmation.present(fileName: take.lastPathComponent)
+        }
+        #endif
 
         let recoverable = sidecars.filter { PCMSidecar.hasRecoverableContent(at: $0) }
         guard !recoverable.isEmpty else { return recoveredInPlace }

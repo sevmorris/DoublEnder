@@ -42,9 +42,9 @@ Designed for podcast guests who shouldn't need to know anything about audio. No 
 - **Save confirmation** — when a recording finishes, a confirmation dialog shows the saved filename (always visible, even if notifications are off)
 - **Native notifications** — if enabled in System Settings, a banner also appears with a Reveal in Finder action
 - **Quit protection** — ⌘Q during a recording prompts to save or discard before terminating
-- **Crash recovery** — if the app exits unexpectedly mid-record, the next launch re-wraps the recovery sidecar into a playable WAV (or you can delete it)
+- **Crash recovery** — if the app exits unexpectedly mid-record, an AAC recording is kept up to about two seconds before it stopped, and the next launch says so; a WAV recording's crash backup is re-wrapped into a playable WAV (or you can delete it)
 - **Input changes** — if the mic disconnects mid-recording, the take is stopped and saved, and DoublEnder switches to another input and says which; a newly plugged-in USB input is offered as a switch
-- **Disk space guard** — a recording won't start without room for it. Below 1 GB free, a recording deletes its crash backup and keeps going, which makes the remaining space last several times longer; one that still runs the Desktop's disk low is stopped and saved, with the reason on its confirmation
+- **Disk space guard** — a recording won't start without room for it. Below 1 GB free, a WAV recording deletes its crash backup and keeps going, which makes the remaining space last over twice as long; one that still runs the Desktop's disk low is stopped and saved, with the reason on its confirmation
 - **Updates** — DoublEnder checks for a new version at launch and from Check for Updates… in the app menu; Update and Relaunch installs it in place, waiting for a recording to finish first
 
 **Output:** `DoublEnder_<timestamp>.m4a` saved to your Desktop (or `.wav` if WAV is selected — 24-bit PCM, mono at the input device's native sample rate). The filename prefix is overridable from the settings popover.
