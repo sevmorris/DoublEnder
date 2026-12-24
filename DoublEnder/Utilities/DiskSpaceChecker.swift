@@ -54,11 +54,26 @@ enum DiskSpaceChecker {
     /// can't be queried.
     static func availableBytes(at url: URL) -> Int64? {
         guard let values = try? url.resourceValues(forKeys: [
-            .volumeAvailableCapacityForImportantUsageKey
-        ]),
-        let capacity = values.volumeAvailableCapacityForImportantUsage else {
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ]) else {
             return nil
         }
-        return capacity
+        return freeBytes(
+            importantUsage: values.volumeAvailableCapacityForImportantUsage,
+            plain: values.volumeAvailableCapacity.map(Int64.init)
+        )
+    }
+
+    /// The free space to go by, from the two figures macOS gives for a volume.
+    ///
+    /// The important-usage figure is the better one where it exists, since it
+    /// counts what macOS would purge to make room. On volumes other than the
+    /// startup disk it can be 0 however much is free (seen on ExFAT, FAT32,
+    /// HFS+ and APFS disk images), so a 0 is not believed without the plain
+    /// figure. A volume that is really full has 0 for both.
+    static func freeBytes(importantUsage: Int64?, plain: Int64?) -> Int64? {
+        if let importantUsage, importantUsage > 0 { return importantUsage }
+        return plain ?? importantUsage
     }
 }

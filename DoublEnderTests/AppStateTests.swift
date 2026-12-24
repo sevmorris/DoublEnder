@@ -33,6 +33,25 @@ final class AppStateTests: XCTestCase {
         }
     }
 
+    func testFreeSpacePrefersTheImportantUsageFigure() {
+        // The startup disk: this figure also counts purgeable space.
+        XCTAssertEqual(DiskSpaceChecker.freeBytes(importantUsage: 500, plain: 300), 500)
+    }
+
+    func testAZeroImportantUsageFigureFallsBackToThePlainOne() {
+        // A Desktop on another volume can report 0 there with plenty free,
+        // which refused every take.
+        XCTAssertEqual(DiskSpaceChecker.freeBytes(importantUsage: 0, plain: 300), 300)
+        XCTAssertEqual(DiskSpaceChecker.freeBytes(importantUsage: nil, plain: 300), 300)
+    }
+
+    func testAFullOrUnreadableVolumeIsNotMistakenForAnother() {
+        XCTAssertEqual(DiskSpaceChecker.freeBytes(importantUsage: 0, plain: 0), 0)
+        XCTAssertEqual(DiskSpaceChecker.freeBytes(importantUsage: 0, plain: nil), 0)
+        // Still nil, so recording stays blocked (below).
+        XCTAssertNil(DiskSpaceChecker.freeBytes(importantUsage: nil, plain: nil))
+    }
+
     func testRecordingBlockedWhenSpaceCannotBeQueried() {
         // Fail-closed contract: if the volume's free-space API returns nil
         // (e.g., the directory doesn't exist), recording is blocked rather
