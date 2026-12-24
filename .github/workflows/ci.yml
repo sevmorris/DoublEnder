@@ -27,8 +27,8 @@ jobs:
     #
     # xcode-27 because releases are built with Xcode 27 on the owner's Mac, and
     # the 26.3 legs never compile what ships: the macOS 27 SDK and Swift 6.4.
-    # Its image is macOS 27, the OS users move to next. GitHub calls it a public
-    # preview, with no uptime promise.
+    # Its image is macOS 27, the OS users move to next. Keep the pin at the Xcode
+    # release.sh uses, and check that the image still carries it.
     #
     # macos-26-intel because the app ships universal and nothing else runs its
     # x86_64 slice: the other legs and release.sh's tests are arm64. Intel Macs
@@ -44,7 +44,7 @@ jobs:
             xcode: '26.3'
             arch: arm64
           - os: xcode-27
-            xcode: '27.0'
+            xcode: '27.3'
             arch: arm64
           - os: macos-26-intel
             xcode: '26.3'
@@ -57,7 +57,7 @@ jobs:
         uses: maxim-lobanov/setup-xcode@v1
         with:
           # What the sibling apps pin: 26.3 on the macos-15 and macos-26
-          # images, 27.0 (the release toolchain) on xcode-27.
+          # images, 27.3 (the release toolchain) on xcode-27.
           xcode-version: ${{ matrix.xcode }}
 
       - name: Install XcodeGen
