@@ -31,6 +31,7 @@ release-cloud.sh
 # Cloud release tooling stays private; the shared drift check does not.
 scripts/*
 !scripts/check-shared.sh
+!scripts/ci-changes.sh
 
 # GCS service account key — never commit
 DoublEnderCloud/doublender-*.json
